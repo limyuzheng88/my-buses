@@ -9,33 +9,43 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+  <!-- One slim bar: the two pages and Logs. On the Buses page it floats over the map's top edge. -->
   <div class="top">
-    <header>
-      <h1>My Buses</h1>
-      <span id="status" class="status" aria-live="polite"></span>
-      <button id="logs-btn" type="button" class="logs-btn">Logs</button>
-    </header>
     <nav id="tabs" class="tabs" role="tablist" aria-label="Pages" hidden>
       <span id="tab-pill" class="tab-pill" aria-hidden="true"></span>
       <button type="button" role="tab" data-tab="bus" aria-controls="page-bus">Bus arrivals</button>
-      <button type="button" role="tab" data-tab="trip" aria-controls="trip">Trip departures</button>
+      <button type="button" role="tab" data-tab="trip" aria-controls="page-trip">Trip departures</button>
     </nav>
+    <button id="logs-btn" type="button" class="logs-btn" aria-label="Logs">Logs</button>
   </div>
 
   <main>
    <div id="pager" class="pager">
-    <section id="page-bus" class="panel" role="tabpanel">
-      <h2>Bus arrival notifier</h2>
-      <div id="stops" aria-label="Bookmarked stops"></div>
-      <div class="add">
-        <label for="q">Add a stop</label>
-        <input id="q" type="search" inputmode="search" placeholder="Stop name or 5-digit code" autocomplete="off">
-        <button id="map-open-inline" type="button" class="link map-inline">or find one on the map</button>
-        <ul id="results"></ul>
+    <!-- Buses: the map fills the page; your stops live in the pull-up panel at the bottom -->
+    <section id="page-bus" class="busview" role="tabpanel" aria-label="Bus arrivals">
+      <div id="map" aria-label="Map of bus stops"></div>
+      <div class="map-search">
+        <input id="map-q" type="search" inputmode="search" enterkeyhint="search" placeholder="Search stops, addresses, postal codes" autocomplete="off" aria-label="Search for a bus stop or a place">
+        <ul id="map-results" class="map-results" hidden></ul>
+      </div>
+      <button id="map-locate" type="button" class="map-locate" aria-label="Go to my location">◎</button>
+      <div id="sheet" class="sheet" data-size="peek">
+        <div id="sheet-grip" class="sheet-grip" role="button" tabindex="0" aria-label="Show or hide your stops" aria-expanded="false">
+          <span class="grip-bar" aria-hidden="true"></span>
+          <div id="sheet-peek" class="sheet-peek"></div>
+        </div>
+        <div id="sheet-body" class="sheet-body">
+          <div id="map-pick" class="map-pick" aria-live="polite" hidden></div>
+          <div id="mystops">
+            <div class="mystops-head"><h2>Bus arrival notifier</h2><span id="status" class="status" aria-live="polite"></span></div>
+            <div id="stops" aria-label="Bookmarked stops"></div>
+          </div>
+        </div>
       </div>
     </section>
 
-    <section id="trip" class="panel trip" role="tabpanel" hidden>
+    <div id="page-trip" class="page-trip" role="tabpanel" hidden>
+    <section id="trip" class="panel trip">
       <h2>Trip departure notifier</h2>
       <div id="cal"></div>
       <label for="trip-from">From</label>
@@ -54,30 +64,9 @@
       <div id="trip-alert" aria-live="polite"></div>
       <div id="trip-out" aria-live="polite"></div>
     </section>
+    </div>
    </div>
   </main>
-
-  <!-- Pick a stop on the map: a floating button in the bottom corner, within easy reach of the thumb, on the Buses page -->
-  <button id="map-open" type="button" class="fab" aria-label="Find bus stops on the map">
-    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z"/></svg>
-    <span>Find stops</span>
-  </button>
-
-  <dialog id="map-dialog" class="map-dialog" aria-labelledby="map-title">
-    <div class="map-top">
-      <h2 id="map-title">Find a stop</h2>
-      <button id="map-close" type="button" class="link">Close</button>
-    </div>
-    <div class="map-search">
-      <input id="map-q" type="search" inputmode="search" enterkeyhint="search" placeholder="Stop name or code, address, postal code" autocomplete="off" aria-label="Search for a bus stop or a place">
-    </div>
-    <div class="map-wrap">
-      <ul id="map-results" class="map-results" hidden></ul>
-      <div id="map" aria-label="Map of bus stops"></div>
-      <button id="map-locate" type="button" class="map-locate" aria-label="Go to my location">◎</button>
-    </div>
-    <div id="map-pick" class="map-pick" aria-live="polite"></div>
-  </dialog>
 
   <dialog id="log-dialog" class="log" aria-labelledby="log-title">
     <div class="log-top">

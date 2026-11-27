@@ -2,7 +2,7 @@
 
 A phone-friendly web app for Singapore bus commuters, running free on Cloudflare Workers.
 
-- **Bus arrival notifier.** Live arrival times for bookmarked stops (LTA DataMall), with notifications at the days and times you choose.
+- **Bus arrival notifier.** Opens on a full-screen map centred on where you are. Your stops show their next bus on the map; the pull-up panel holds their live arrival times (LTA DataMall) and the notifications you set for chosen days and times. Tap any stop to see its times without saving it.
 - **Trip departure notifier.** Plans a public transport route (OneMap) and notifies you before you need to leave, for routes you plan and for Google Calendar appointments.
 
 ## How it is put together
@@ -52,7 +52,7 @@ Rules that keep this honest:
 | When | Workflow | What it does |
 | --- | --- | --- |
 | Every push to a branch, every pull request | `ci.yml`: **Test and build** | `npm test` (the server and its logic, against stand-ins for LTA, OneMap, Google and push), then builds the Worker |
-| Same | `ci.yml`: **Screen tests** | `npm run test:ui`: drives the app in a phone-sized browser (tabs and swipes, editing without the screen jumping, the floating button, finding stops on the map, asking for notifications) |
+| Same | `ci.yml`: **Screen tests** | `npm run test:ui`: drives the app in a phone-sized browser (tabs and swipes, the map page opening where you are, the pull-up panel, editing without the view jumping, finding stops on the map, asking for notifications) |
 | Merge to `main` | `deploy.yml` | Tests again, deploys to Cloudflare, checks the live app serves this commit; if that check fails, rolls back to the previous version automatically |
 | Every hour | `health.yml` | Checks the live app: the every-minute schedule, LTA, OneMap, settings. Opens a GitHub issue labelled `health` when something fails (GitHub emails you) and closes it when it recovers |
 
