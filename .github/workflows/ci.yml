@@ -31,7 +31,9 @@ jobs:
 
   screens:
     name: Screen tests
-    runs-on: ubuntu-latest
+    # Pinned: "ubuntu-latest" moved to Ubuntu 26.04, which this Playwright version cannot install a browser on yet.
+    # Move to a newer Ubuntu once Playwright supports it (its release notes list the supported systems).
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6

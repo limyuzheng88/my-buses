@@ -89,28 +89,26 @@ async function nudgeDeparture() {
 // ---------- render ----------
 // Redraw one part of the page without the screen jumping. Replacing the element that has focus (the button just tapped)
 // makes the browser throw the page back to the top, so let go of focus first, then put the scroll position back.
+const scrollerOf = (el) => (el && el.closest('.sheet-body')) || null;   // null: the window scrolls
 function swap(node, ...kids) {
-  const y = window.scrollY, a = document.activeElement;
+  const box = scrollerOf(node), y = window.scrollY, by = box ? box.scrollTop : 0, a = document.activeElement;
   if (a && a !== document.body && node.contains(a)) a.blur();
   node.replaceChildren(...kids);
   try { fitHeight(); } catch {}   // the page strip must match its new content before the position is restored
   if (Math.abs(window.scrollY - y) > 1) window.scrollTo({ top: y, behavior: 'instant' });
+  if (box && Math.abs(box.scrollTop - by) > 1) box.scrollTop = by;
 }
-// Scroll the least amount needed, smoothly, so an element is fully on screen below the top bar (or its top is, if it is taller than the screen).
+const smoothly = () => (window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
+// Scroll the least amount needed, smoothly, so an element is fully in view (or its top is, if it is taller than the view):
+// inside the panel for your stops, or the page below the top bar on the Trips page.
 function keepInView(el) {
   if (!el) return;
   requestAnimationFrame(() => {
-    const r = el.getBoundingClientRect(), top = document.querySelector('.top').offsetHeight + 10;
-    let bottom = window.innerHeight - 16;
-    // The floating "Find stops" button covers part of the screen. If it sits in the lower half beside this element,
-    // stop the element above it, so the buttons at its bottom (like "Done") are never hidden underneath.
-    const fab = document.getElementById('map-open');
-    if (fab && getComputedStyle(fab).opacity !== '0' && !fab.classList.contains('away')) {
-      const f = fab.getBoundingClientRect();
-      if (f.top > window.innerHeight / 2 && f.left < r.right && f.right > r.left) bottom = Math.min(bottom, f.top - 10);
-    }
+    const box = scrollerOf(el), r = el.getBoundingClientRect();
+    const view = box ? box.getBoundingClientRect() : { top: document.querySelector('.top').offsetHeight, bottom: window.innerHeight };
+    const top = view.top + 8, bottom = view.bottom - 12;
     const dy = r.top < top ? r.top - top : r.bottom > bottom ? Math.min(r.bottom - bottom, r.top - top) : 0;
-    if (Math.abs(dy) > 2) window.scrollBy({ top: dy, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    if (Math.abs(dy) > 2) (box || window).scrollBy({ top: dy, behavior: smoothly() });
   });
 }
 const alarmEl = (key) => document.querySelector(`[data-alarm="${key}"]`);
@@ -127,9 +125,8 @@ document.addEventListener('focusout', () => { if (renderWaiting) setTimeout(() =
 function render() {
   const root = document.getElementById('stops');
   swap(root, ...(state.stops.length ? state.stops.map(stopCard) : [h('div', { class: 'welcome' },
-    h('p', {}, h('b', {}, 'No stops yet.'), ' Find one on the map: tap a stop to see its buses right away, and add it if you want it here. Or type its name or 5-digit code below.'),
-    h('button', { type: 'button', class: 'add-it', onclick: () => openStopMap() }, 'Find stops on the map'))]));
-  document.getElementById('map-open-inline').hidden = !state.stops.length;   // the welcome card already offers the map when there are no stops
+    h('p', {}, h('b', {}, 'No stops yet.'), ' Tap a stop on the map to see its buses right away, and add it if you want it here. Or search above by stop name, code or address.'))]));
+  try { renderPeek(); refreshLabels(); } catch {}   // the panel's one-line summary and the times on the map follow the same data
   const st = document.getElementById('status');
   const mock = Object.values(arrivals).some((a) => a.mock);
   st.textContent = lastRefresh ? `${mock ? 'DEMO data · ' : ''}Updated ${lastRefresh.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : 'Loading…';
@@ -298,32 +295,17 @@ function removeStop(code) {
   delete arrivals[code]; editing.delete(code); save(); render();
 }
 
-// ---------- search / bookmark ----------
-const q = document.getElementById('q');
-const results = document.getElementById('results');
-let searchTimer;
-q.addEventListener('input', () => {
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(async () => {
-    const term = q.value.trim();
-    if (!term) return results.replaceChildren();
-    try {
-      const { stops } = await (await fetch(`/api/stops?q=${encodeURIComponent(term)}`)).json();
-      results.replaceChildren(...(stops.length
-        ? stops.map((s) => h('li', {}, h('button', { onclick: () => addStop(s) }, `${s.name} `, h('small', {}, `· ${s.road || ''} · ${s.code}`))))
-        : [h('li', { class: 'note' }, 'No matching stops.')]));
-    } catch { results.replaceChildren(h('li', { class: 'note' }, 'Search failed. Is the server running?')); }
-  }, 250);
-});
-
+// ---------- bookmark ----------
 async function addStop(s) {
   if (!state.stops.some((x) => x.code === s.code)) {
-    state.stops.push({ code: s.code, name: s.name, followed: [], threshold: 10, alarms: [] });
+    state.stops.push({ code: s.code, name: s.name, followed: [], threshold: 10, alarms: [], ...(s.lat ? { lat: s.lat, lng: s.lng } : {}) });
     editing.add(s.code); // open service picker so you can choose which buses to follow
     save();
     await fetchStop(s.code);
   }
-  q.value = ''; results.replaceChildren(); render();
+  mapPicked = null; showPick();
+  setSheet('full');
+  render();
   reveal(document.querySelector(`.stop[data-code="${s.code}"]`));
 }
 
@@ -332,9 +314,10 @@ function reveal(el) {
   if (!el) return;
   fitHeight();   // the page strip must already be as tall as its new content
   requestAnimationFrame(() => {
+    const box = scrollerOf(el);
+    if (box) return box.scrollTo({ top: Math.max(0, el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 6), behavior: smoothly() });
     const top = document.querySelector('.top').offsetHeight + 10;
-    const y = Math.max(0, el.getBoundingClientRect().top + window.scrollY - top);
-    window.scrollTo({ top: y, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    window.scrollTo({ top: Math.max(0, el.getBoundingClientRect().top + window.scrollY - top), behavior: smoothly() });
   });
 }
 
@@ -698,39 +681,121 @@ async function renderLog() {
     serverLog.length ? h('ul', { class: 'log-list' }, serverLog.filter((e) => e.t > Date.now() - 7 * DAY).map((e) => row(e, `${e.title} (${e.kind}; ${e.status >= 200 && e.status < 300 ? 'accepted for delivery' : `failed, code ${e.status}`})`))) : h('div', { class: 'note' }, 'None yet.')].filter(Boolean));
 }
 
-// ---------- pick a stop on the map ----------
-// A full-screen map of Singapore (OneMap, the government's free map). Zoom in and every bus stop in view shows as a dot;
-// tap one to see its name, then "Add this stop". The map library (Leaflet) is fetched only the first time the map opens.
+// ---------- the Buses page: a full-screen map ----------
+// The map (OneMap, the government's free map) fills the page and opens on where you are. Zoom in and every bus stop in view
+// shows as a dot; your own stops are green and carry their next bus beside them. Tap a dot to see its live times in the
+// panel at the bottom, and add it if you like. The map library (Leaflet) is fetched the first time the page opens.
 const SG_CENTRE = [1.3521, 103.8198];
 const SHOW_STOPS_FROM_ZOOM = 16;   // below this, stops would be too dense to tap
 let preview = null, previewTimer = null;   // live bus times for the stop tapped on the map: { code, at, data | error }
-let leafletReady = null, stopMap = null, stopRenderer = null, stopLayer = null, youLayer = null, placeLayer = null, mapTimer = null, mapPicked = null, mapSearchTimer = null;
+let leafletReady = null, stopMap = null, stopRenderer = null, stopLayer = null, labelLayer = null, youLayer = null, placeLayer = null;
+let mapTimer = null, mapPicked = null, mapSearchTimer = null, areaStops = [];
 function loadLeaflet() {
   if (window.L) return Promise.resolve();
   if (leafletReady) return leafletReady;
   leafletReady = new Promise((resolve, reject) => {
     const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
     const js = document.createElement('script'); js.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
-    js.onload = () => resolve(); js.onerror = () => { leafletReady = null; reject(new Error('Could not load the map. Check your connection and try again.')); };
+    js.onload = () => resolve(); js.onerror = () => { leafletReady = null; reject(new Error('Could not load the map. Check your connection and reopen the app.')); };
     document.head.append(css, js);
   });
   return leafletReady;
 }
+
+// ---- the pull-up panel ----
+// Three heights: "peek" (one line: your soonest bus), "half" and "full". Drag the grip, or tap it to open and close.
+const sheet = $('sheet'), sheetBody = $('sheet-body');
+const PEEK_PX = 72;
+let sheetSize = 'peek';
+function sheetHeights() {
+  const page = $('page-bus').clientHeight || window.innerHeight;
+  return { peek: PEEK_PX, half: Math.round(page * 0.5), full: Math.max(PEEK_PX, page - 70) };   // full stops below the search box
+}
+function applySheet(px) {
+  $('page-bus').style.setProperty('--sheet-h', `${Math.round(px)}px`);
+  sheet.style.setProperty('--sheet-h', `${Math.round(px)}px`);
+}
+function setSheet(size) {
+  sheetSize = size;
+  sheet.dataset.size = size;
+  $('page-bus').dataset.sheet = size;
+  $('sheet-grip').setAttribute('aria-expanded', String(size !== 'peek'));
+  applySheet(sheetHeights()[size]);
+}
+{
+  const grip = $('sheet-grip');
+  let start = null, moved = false;
+  grip.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('button')) return;
+    start = { y: e.clientY, h: sheet.getBoundingClientRect().height, at: Date.now() }; moved = false;
+  });
+  grip.addEventListener('pointermove', (e) => {
+    if (!start) return;
+    const dy = e.clientY - start.y;
+    if (!moved) { if (Math.abs(dy) < 6) return; moved = true; grip.setPointerCapture(e.pointerId); sheet.classList.add('dragging'); }
+    const { peek, full } = sheetHeights();
+    applySheet(Math.min(full, Math.max(peek, start.h - dy)));
+  });
+  const end = (e) => {
+    if (!start) return;
+    const s0 = start; start = null;
+    sheet.classList.remove('dragging');
+    if (!moved) return setSheet(sheetSize === 'peek' ? 'half' : 'peek');   // a tap opens or closes
+    const hNow = sheet.getBoundingClientRect().height, v = (s0.y - e.clientY) / Math.max(1, Date.now() - s0.at);   // px per ms, upwards positive
+    const hs = sheetHeights();
+    let size = Object.entries(hs).sort((a, b) => Math.abs(a[1] - hNow) - Math.abs(b[1] - hNow))[0][0];
+    if (v > 0.6) size = hNow > hs.half ? 'full' : 'half';            // a flick up goes one step further
+    else if (v < -0.6) size = hNow < hs.half ? 'peek' : 'half';      // a flick down too
+    setSheet(size);
+  };
+  grip.addEventListener('pointerup', end);
+  grip.addEventListener('pointercancel', end);
+  grip.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSheet(sheetSize === 'peek' ? 'half' : 'peek'); } });
+  window.addEventListener('resize', () => setSheet(sheetSize));
+}
+
+// The one line shown on the grip: the stop you tapped, or the soonest of your buses.
+function soonest(stop) {   // { svc, m } for the stop's soonest followed bus (any bus if none is followed), or null
+  const a = arrivals[stop.code];
+  if (!a || !a.services) return null;
+  const pool = (stop.followed || []).length ? a.services.filter((s) => stop.followed.includes(s.service)) : a.services;
+  let best = null;
+  for (const svc of pool) for (const b of svc.buses || []) { const m = minsFrom(b.eta); if (!best || m < best.m) best = { svc: svc.service, m }; }
+  return best;
+}
+function renderPeek() {
+  const box = $('sheet-peek');
+  if (mapPicked) {
+    return box.replaceChildren(
+      h('button', { type: 'button', class: 'back', onclick: (e) => { e.stopPropagation(); mapPicked = null; showPick(); loadMapStops(); } }, '← Your stops'),
+      h('span', { class: 'peek-main' }, mapPicked.name));
+  }
+  if (!state.stops.length) return box.replaceChildren(h('span', { class: 'peek-main' }, 'No stops yet: tap a stop on the map'));
+  let best = null;
+  for (const st of state.stops) { const b = soonest(st); if (b && (!best || b.m < best.m)) best = { ...b, stop: st }; }
+  box.replaceChildren(
+    h('span', { class: 'peek-main' }, best ? [`${best.stop.name} · `, h('b', {}, `${best.svc} ${best.m <= 0 ? 'arriving' : `in ${best.m} min`}`)] : 'Your stops'),
+    h('span', { class: 'peek-side' }, `${state.stops.length} stop${state.stops.length > 1 ? 's' : ''}`));
+}
+// Which part of the panel shows: the tapped stop's live times, or your stops.
+function showPick() {
+  $('map-pick').hidden = !mapPicked;
+  $('mystops').hidden = Boolean(mapPicked);
+  renderPeek();
+  if (mapPicked) mapPickPanel(); else stopPreview();
+}
+
 function mapPickPanel() {
   const box = $('map-pick');
-  if (!stopMap) return;
-  if (mapPicked) {
-    const have = state.stops.some((x) => x.code === mapPicked.code);
-    if (!preview || preview.code !== mapPicked.code) loadPreview(mapPicked.code);
-    return box.replaceChildren(
-      h('div', {}, h('div', { class: 'map-pick-name' }, mapPicked.name), h('div', { class: 'map-pick-sub' }, `${mapPicked.road ? `${mapPicked.road} · ` : ''}Stop ${mapPicked.code}`)),
-      previewRows(),
-      h('button', { type: 'button', class: 'add-it', disabled: have, onclick: () => { const s = mapPicked; $('map-dialog').close(); addStop(s); } }, have ? 'Already in your stops' : 'Add this stop'));
-  }
-  stopPreview();
-  box.replaceChildren(h('p', { class: 'note' }, stopMap.getZoom() < SHOW_STOPS_FROM_ZOOM ? 'Zoom in, or search above, to see bus stops.' : 'Tap a bus stop to choose it.'));
+  if (!mapPicked) return;
+  const have = state.stops.some((x) => x.code === mapPicked.code);
+  if (!preview || preview.code !== mapPicked.code) loadPreview(mapPicked.code);
+  box.replaceChildren(
+    h('div', {}, h('div', { class: 'map-pick-name' }, mapPicked.name), h('div', { class: 'map-pick-sub' }, `${mapPicked.road ? `${mapPicked.road} · ` : ''}Stop ${mapPicked.code}`)),
+    previewRows(),
+    h('button', { type: 'button', class: 'add-it', disabled: have, onclick: () => addStop(mapPicked) }, have ? 'Already in your stops' : 'Add this stop'));
 }
-// Live arrivals for the tapped stop, drawn like a card on the Buses page, without bookmarking it. Refreshes every 20 s while shown.
+// Live arrivals for the tapped stop, drawn like a card in your stops, without bookmarking it. Refreshes every 20 s while shown.
 async function loadPreview(code) {
   clearTimeout(previewTimer);
   if (!preview || preview.code !== code) preview = { code };
@@ -740,10 +805,10 @@ async function loadPreview(code) {
     if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
     if (preview && preview.code === code) preview = { code, at: Date.now(), data: body };
   } catch (e) { if (preview && preview.code === code) preview = { code, at: preview.at, data: preview.data, error: e.message }; }
-  if (!mapPicked || mapPicked.code !== code || !$('map-dialog').open) return;
+  if (!mapPicked || mapPicked.code !== code) return;
   const old = $('map-pick').querySelector('.map-preview');
   if (old) old.replaceWith(previewRows());
-  previewTimer = setTimeout(() => { if (mapPicked && mapPicked.code === code && $('map-dialog').open) loadPreview(code); }, REFRESH_MS);
+  previewTimer = setTimeout(() => { if (mapPicked && mapPicked.code === code && !document.hidden) loadPreview(code); }, REFRESH_MS);
 }
 function stopPreview() { clearTimeout(previewTimer); preview = null; }
 function previewRows() {
@@ -757,145 +822,113 @@ function previewRows() {
   box.append(h('div', { class: 'map-preview-at' }, preview.error ? 'Showing last known times; refresh failed.' : `Updated ${new Date(preview.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })} · refreshes every 20 s`));
   return box;
 }
-// Keep the chosen stop in the middle of the map. The bus-times panel below takes room from the map (more so once the times
-// arrive), so the map is told its new size first, then glides to the stop.
+// Choosing a stop opens the panel halfway and centres the stop in the map that is still showing above it.
+function pickStop(st) {
+  mapPicked = st;
+  if (sheetSize === 'peek') setSheet('half');
+  showPick();
+  loadMapStops();
+  centreOnPicked();
+}
 function centreOnPicked() {
   if (!stopMap || !mapPicked) return;
   requestAnimationFrame(() => {
     if (!mapPicked) return;
     stopMap.invalidateSize({ pan: false });
-    stopMap.panTo([mapPicked.lat, mapPicked.lng], { animate: !window.matchMedia('(prefers-reduced-motion: reduce)').matches, duration: 0.3 });
+    // Aim at the middle of the part of the map the panel leaves uncovered, not the middle of the whole page. Uses the height the
+    // panel is heading to, since it may still be sliding open.
+    const shift = (sheetHeights()[sheetSize] - 60) / 2;
+    const p = stopMap.project([mapPicked.lat, mapPicked.lng], stopMap.getZoom()).add([0, shift]);
+    stopMap.panTo(stopMap.unproject(p, stopMap.getZoom()), { animate: !window.matchMedia('(prefers-reduced-motion: reduce)').matches, duration: 0.3 });
   });
 }
+
+// ---- the dots, and the live times beside your stops ----
 async function loadMapStops() {
   if (!stopMap) return;
-  if (stopMap.getZoom() < SHOW_STOPS_FROM_ZOOM) { stopLayer.clearLayers(); return mapPickPanel(); }
+  if (stopMap.getZoom() < SHOW_STOPS_FROM_ZOOM) { stopLayer.clearLayers(); areaStops = []; refreshLabels(); return; }
   const b = stopMap.getBounds();
   try {
     const r = await (await fetch(`/api/stops/area?box=${[b.getSouth(), b.getWest(), b.getNorth(), b.getEast()].map((v) => v.toFixed(5)).join(',')}`)).json();
-    stopLayer.clearLayers();
-    for (const st of r.stops || []) {
-      const mine = state.stops.some((x) => x.code === st.code), picked = mapPicked && mapPicked.code === st.code;
-      // bubblingMouseEvents: false stops the tap from also reaching the map, whose own tap handler would clear the choice at once.
-      // The renderer's tolerance makes each dot accept taps a little outside its edge, so a fingertip finds it easily.
-      L.circleMarker([st.lat, st.lng], { renderer: stopRenderer, bubblingMouseEvents: false, radius: picked ? 11 : 8, weight: 2, color: '#0f172a', fillOpacity: 1, fillColor: picked ? '#fbbf24' : mine ? '#4ade80' : '#38bdf8' })
-        .on('click', () => { mapPicked = st; mapPickPanel(); loadMapStops(); centreOnPicked(); })
-        .addTo(stopLayer);
-    }
-  } catch { $('map-pick').replaceChildren(h('p', { class: 'note' }, 'Could not load the stops here. Move the map to try again.')); return; }
-  mapPickPanel();
+    areaStops = r.stops || [];
+  } catch { return; }
+  stopLayer.clearLayers();
+  let learned = false;
+  for (const st of areaStops) {
+    const mine = state.stops.find((x) => x.code === st.code), picked = mapPicked && mapPicked.code === st.code;
+    if (mine && !mine.lat) { mine.lat = st.lat; mine.lng = st.lng; learned = true; }   // remember where your stops are, for their labels
+    // bubblingMouseEvents: false stops the tap from also reaching the map, whose own tap handler would clear the choice at once.
+    // The renderer's tolerance makes each dot accept taps a little outside its edge, so a fingertip finds it easily.
+    L.circleMarker([st.lat, st.lng], { renderer: stopRenderer, bubblingMouseEvents: false, radius: picked ? 11 : 8, weight: 2, color: '#0f172a', fillOpacity: 1, fillColor: picked ? '#fbbf24' : mine ? '#4ade80' : '#38bdf8' })
+      .on('click', () => pickStop(st))
+      .addTo(stopLayer);
+  }
+  if (learned) save();
+  refreshLabels();
+}
+// "74 · 3 min" beside each of your stops in view, refreshed with the bus times. Shown only when zoomed in, so they never crowd.
+function refreshLabels() {
+  if (!stopMap || !labelLayer) return;
+  labelLayer.clearLayers();
+  if (stopMap.getZoom() < SHOW_STOPS_FROM_ZOOM - 1) return;
+  for (const st of state.stops) {
+    if (!st.lat) continue;
+    const best = soonest(st);
+    const text = best ? `${best.svc} · ${best.m <= 0 ? 'Arr' : `${best.m} min`}` : 'no bus';
+    const el = h('span', { class: best && best.m <= st.threshold ? '' : 'quiet' }, text);
+    L.marker([st.lat, st.lng], { icon: L.divIcon({ className: 'stop-label', html: el, iconSize: null }), interactive: true, bubblingMouseEvents: false, keyboard: false })
+      .on('click', () => pickStop({ code: st.code, name: st.name, lat: st.lat, lng: st.lng }))
+      .addTo(labelLayer);
+  }
 }
 function showYou(fix) {
   youLayer.clearLayers();
   L.circleMarker([fix.lat, fix.lng], { radius: 7, weight: 3, color: '#fff', fillColor: '#2563eb', fillOpacity: 1, interactive: false }).addTo(youLayer);
 }
-async function openStopMap() {
-  const dlg = $('map-dialog');
-  mapPicked = null; $('map-q').value = ''; showMapResults([]); if (placeLayer) placeLayer.clearLayers();
-  dlg.showModal();
-  if (!stopMap) $('map-pick').replaceChildren(h('p', { class: 'note' }, 'Loading the map…'));
-  try { await loadLeaflet(); } catch (e) { return $('map-pick').replaceChildren(h('p', { class: 'note' }, e.message)); }
-  const recent = state.lastFix && Date.now() - state.lastFix.t < 30 * 60_000 ? state.lastFix : null;
+
+// ---- opening the map: where you are, every time the app opens ----
+async function initMap() {
+  try { await loadLeaflet(); } catch (e) { $('sheet-peek').replaceChildren(h('span', { class: 'peek-main' }, e.message)); return; }
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem('mybuses.mapView')); } catch {}
-  if (!stopMap) {
-    stopMap = L.map('map', { zoomControl: false, maxBounds: [[1.13, 103.55], [1.50, 104.15]], minZoom: 11, maxZoom: 19 });
-    L.tileLayer('https://www.onemap.gov.sg/maps/tiles/Default/{z}/{x}/{y}.png', { maxZoom: 19, detectRetina: true,
-      attribution: '<a href="https://www.onemap.gov.sg/" target="_blank" rel="noopener">OneMap</a> © contributors | <a href="https://www.sla.gov.sg/" target="_blank" rel="noopener">Singapore Land Authority</a>' }).addTo(stopMap);
-    stopRenderer = L.canvas({ padding: 0.5, tolerance: 12 });
-    placeLayer = L.layerGroup().addTo(stopMap); stopLayer = L.layerGroup().addTo(stopMap); youLayer = L.layerGroup().addTo(stopMap);
-    stopMap.on('moveend', () => {
-      clearTimeout(mapTimer); mapTimer = setTimeout(loadMapStops, 200);
-      const c = stopMap.getCenter(); try { localStorage.setItem('mybuses.mapView', JSON.stringify({ lat: c.lat, lng: c.lng, z: stopMap.getZoom() })); } catch {}
-    });
-    stopMap.on('click', () => { if (mapPicked) { mapPicked = null; mapPickPanel(); loadMapStops(); } });   // tapping empty map clears the choice
-    // Whenever the map area changes size (the panel below grows or shrinks, the phone rotates), re-centre on the chosen stop.
-    if ('ResizeObserver' in window) { let lastH = 0; new ResizeObserver(() => { const hgt = $('map').offsetHeight; if (Math.abs(hgt - lastH) < 2) return; lastH = hgt; if (mapPicked) centreOnPicked(); else stopMap.invalidateSize(); }).observe($('map')); }
-  }
-  // Start where you are if the app knows, otherwise where you last looked, otherwise all of Singapore.
-  if (recent) { stopMap.setView([recent.lat, recent.lng], 17); showYou(recent); }
-  else if (saved && saved.lat) stopMap.setView([saved.lat, saved.lng], saved.z || 16);
-  else stopMap.setView(SG_CENTRE, 12);
-  requestAnimationFrame(() => { stopMap.invalidateSize(); loadMapStops(); });
+  stopMap = L.map('map', { zoomControl: false, maxBounds: [[1.13, 103.55], [1.50, 104.15]], minZoom: 11, maxZoom: 19 });
+  L.tileLayer('https://www.onemap.gov.sg/maps/tiles/Default/{z}/{x}/{y}.png', { maxZoom: 19, detectRetina: true,
+    attribution: '<a href="https://www.onemap.gov.sg/" target="_blank" rel="noopener">OneMap</a> © contributors | <a href="https://www.sla.gov.sg/" target="_blank" rel="noopener">Singapore Land Authority</a>' }).addTo(stopMap);
+  stopRenderer = L.canvas({ padding: 0.5, tolerance: 12 });
+  placeLayer = L.layerGroup().addTo(stopMap); stopLayer = L.layerGroup().addTo(stopMap); labelLayer = L.layerGroup().addTo(stopMap); youLayer = L.layerGroup().addTo(stopMap);
+  stopMap.on('moveend', () => {
+    clearTimeout(mapTimer); mapTimer = setTimeout(loadMapStops, 200);
+    const c = stopMap.getCenter(); try { localStorage.setItem('mybuses.mapView', JSON.stringify({ lat: c.lat, lng: c.lng, z: stopMap.getZoom() })); } catch {}
+  });
+  stopMap.on('click', () => { showMapResults([]); if (mapPicked) { mapPicked = null; showPick(); loadMapStops(); } });   // tapping empty map clears the choice
+  if ('ResizeObserver' in window) { let lastH = 0; new ResizeObserver(() => { const hgt = $('map').offsetHeight; if (Math.abs(hgt - lastH) < 2) return; lastH = hgt; stopMap.invalidateSize(); }).observe($('map')); }
+  // Show something at once (where you last looked, or all of Singapore), then move to where you are as soon as the phone says.
+  if (saved && saved.lat) stopMap.setView([saved.lat, saved.lng], saved.z || 16); else stopMap.setView(SG_CENTRE, 12);
+  goToMe(false);
 }
-$('map-open').addEventListener('click', () => { if (fabJustDragged) { fabJustDragged = false; return; } openStopMap(); });
+async function goToMe(fromButton) {
+  if (!stopMap) return;
+  try { const fix = await getFix(); stopMap.setView([fix.lat, fix.lng], 17); showYou(fix); }
+  catch (e) { if (fromButton) $('sheet-peek').replaceChildren(h('span', { class: 'peek-main' }, e.message)); }
+}
+$('map-locate').addEventListener('click', () => goToMe(true));
 
-// ---------- the floating Map button can be dragged anywhere ----------
-// Drag it and let go: it settles against the nearer side of the screen, at the height you left it, and stays there next time.
-// A short press is still a tap. With nothing saved it sits in the bottom-right corner (set in style.css).
-const FAB_KEY = 'mybuses.fabPosition', FAB_MARGIN = 16, DRAG_FROM_PX = 8;
-let fabJustDragged = false;
-function fabLimits(b) {
-  const top = document.querySelector('.top').offsetHeight + 12;   // below the fixed top bar
-  const bottom = window.innerHeight - b.offsetHeight - 20;          // above the screen's bottom edge
-  return { top, bottom: Math.max(top, bottom) };
-}
-function placeFab(pos) {   // pos: { side: 'left' | 'right', y: 0 (highest) .. 1 (lowest) }
-  const b = $('map-open'), { top, bottom } = fabLimits(b);
-  b.style.top = `${Math.round(top + Math.min(1, Math.max(0, pos.y)) * (bottom - top))}px`; b.style.bottom = 'auto';
-  // Always placed by left/top (never right/bottom) so the settle can slide smoothly from wherever it was dropped.
-  b.style.left = `${pos.side === 'left' ? FAB_MARGIN : window.innerWidth - b.offsetWidth - FAB_MARGIN}px`; b.style.right = 'auto';
-}
-function savedFab() { try { const p = JSON.parse(localStorage.getItem(FAB_KEY)); return p && (p.side === 'left' || p.side === 'right') && Number.isFinite(p.y) ? p : null; } catch { return null; } }
-{
-  const b = $('map-open');
-  let start = null, dragging = false, grabX = 0, grabY = 0;
-  b.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
-    const r = b.getBoundingClientRect();
-    start = { x: e.clientX, y: e.clientY }; grabX = e.clientX - r.left; grabY = e.clientY - r.top; dragging = false;
-  });
-  b.addEventListener('pointermove', (e) => {
-    if (!start) return;
-    if (!dragging) {
-      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < DRAG_FROM_PX) return;
-      dragging = true; b.setPointerCapture(e.pointerId); b.classList.add('dragging');
-    }
-    const { top, bottom } = fabLimits(b);
-    const x = Math.min(window.innerWidth - b.offsetWidth - 4, Math.max(4, e.clientX - grabX));
-    const y = Math.min(bottom, Math.max(top, e.clientY - grabY));
-    b.style.left = `${x}px`; b.style.top = `${y}px`; b.style.right = 'auto'; b.style.bottom = 'auto';
-  });
-  const end = () => {
-    if (!start) return;
-    start = null;
-    if (!dragging) return;   // it was a tap: the click handler opens the map
-    dragging = false; fabJustDragged = true; setTimeout(() => { fabJustDragged = false; }, 400);
-    const r = b.getBoundingClientRect(), { top, bottom } = fabLimits(b);
-    const pos = { side: r.left + r.width / 2 < window.innerWidth / 2 ? 'left' : 'right', y: bottom > top ? (r.top - top) / (bottom - top) : 1 };
-    b.classList.remove('dragging'); b.classList.add('settling');
-    placeFab(pos);
-    setTimeout(() => b.classList.remove('settling'), 250);
-    try { localStorage.setItem(FAB_KEY, JSON.stringify(pos)); } catch {}
-  };
-  b.addEventListener('pointerup', end);
-  b.addEventListener('pointercancel', end);
-  const saved = savedFab();
-  if (saved) placeFab(saved);
-  window.addEventListener('resize', () => { const p = savedFab(); if (p) placeFab(p); });   // rotation, keyboard: keep it on screen
-}
-$('map-close').addEventListener('click', () => $('map-dialog').close());
-$('map-open-inline').addEventListener('click', () => openStopMap());
-$('map-dialog').addEventListener('close', stopPreview);   // stop refreshing once the map is closed
-// Go to an address: search OneMap (the same search trip planning uses), then centre the map there at street level.
+// ---- search: bus stops (by name or code) and places (addresses, buildings, postal codes) together ----
 const mapResults = $('map-results');
 function showMapResults(items) { mapResults.hidden = !items.length; mapResults.replaceChildren(...items); }
-// A bus stop chosen from the search: centre on it and select it, so its bus times show straight away.
 function goToStop(s) {
-  showMapResults([]); $('map-q').value = s.name; $('map-q').blur();
+  showMapResults([]); $('map-q').value = ''; $('map-q').blur();   // blur closes the phone keyboard so the map has the room
   if (!stopMap) return;
   placeLayer.clearLayers();
-  mapPicked = s;
   stopMap.setView([s.lat, s.lng], 18);
-  mapPickPanel();
-  centreOnPicked();
+  pickStop(s);
 }
 function goToPlace(p) {
-  showMapResults([]); $('map-q').value = p.name; $('map-q').blur();   // blur closes the phone keyboard so the map has the room
+  showMapResults([]); $('map-q').value = ''; $('map-q').blur();
   if (!stopMap) return;
   placeLayer.clearLayers();
   L.circleMarker([p.lat, p.lng], { radius: 10, weight: 3, color: '#fff', fillColor: '#f87171', fillOpacity: 1, interactive: false }).addTo(placeLayer);
-  mapPicked = null;
+  mapPicked = null; showPick();
   stopMap.setView([p.lat, p.lng], 17);
 }
 $('map-q').addEventListener('input', () => {
@@ -903,7 +936,6 @@ $('map-q').addEventListener('input', () => {
   mapSearchTimer = setTimeout(async () => {
     const term = $('map-q').value.trim();
     if (term.length < 2) return showMapResults([]);
-    // Bus stops (by name or code) and places (addresses, buildings, postal codes) are searched together; stops are listed first.
     const [stopsR, placesR] = await Promise.allSettled([
       fetch(`/api/stops?q=${encodeURIComponent(term)}`).then((r) => r.json()),
       fetch(`/api/places?q=${encodeURIComponent(term)}`).then(async (r) => { const b = await r.json(); if (!r.ok) throw new Error(b.detail || b.error || `HTTP ${r.status}`); return b; }),
@@ -920,17 +952,12 @@ $('map-q').addEventListener('input', () => {
 });
 $('map-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') { const first = mapResults.querySelector('button'); if (first) first.click(); } });
 $('map-q').addEventListener('search', () => { if (!$('map-q').value) showMapResults([]); });   // the box's own clear (✕) button
-$('map-locate').addEventListener('click', async () => {
-  if (!stopMap) return;
-  try { const fix = await getFix(); stopMap.setView([fix.lat, fix.lng], 17); showYou(fix); }
-  catch (e) { $('map-pick').replaceChildren(h('p', { class: 'note' }, e.message)); }
-});
 
 // ---------- pages: Buses and Trips ----------
 // The two pages sit side by side in a sideways-scrolling strip that snaps to one page. Swiping drags the strip with the finger,
 // and the highlight behind the tabs moves in step with it. Tapping a tab scrolls the strip smoothly.
 const pager = $('pager'), pill = $('tab-pill');
-const pages = { bus: $('page-bus'), trip: $('trip') };
+const pages = { bus: $('page-bus'), trip: $('page-trip') };
 const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
 let tripsReady = false;   // the Trips page exists only when the server has trip planning set up
 let tab = 'bus';          // the page the user chose; remembered between visits
@@ -943,15 +970,7 @@ function paintTabs() {
   const p = progress();
   pill.style.transform = `translateX(calc(${p.toFixed(4)} * (100% + 4px)))`;
   for (const b of document.querySelectorAll('#tabs button')) { const on = (b.dataset.tab === 'trip') === (p > 0.5); b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); }
-  // The Map button belongs to the Buses page: it fades out as you swipe to Trips, and cannot be tapped once past halfway.
-  const fab = $('map-open');
-  fab.style.opacity = String(1 - p);
-  fab.style.pointerEvents = p > 0.5 ? 'none' : '';
-  fab.tabIndex = p > 0.5 ? -1 : 0;
 }
-// While typing (the phone keyboard is up), the floating button would sit on top of the field or the keyboard; tuck it away.
-document.addEventListener('focusin', (e) => { if (e.target.matches('input, select, textarea')) $('map-open').classList.add('away'); });
-document.addEventListener('focusout', () => setTimeout(() => { if (!document.activeElement || !document.activeElement.matches('input, select, textarea')) $('map-open').classList.remove('away'); }, 50));
 // At rest the strip is exactly as tall as the page in view, so a short page has no empty space under it. While sliding, both pages show in full.
 function fitHeight() { pager.style.height = sliding ? '' : `${pages[tripsReady ? tab : 'bus'].offsetHeight}px`; }
 function settle() {
@@ -968,7 +987,6 @@ function showTab(next, smooth = false) {
   tab = next === 'trip' ? 'trip' : 'bus';
   try { localStorage.setItem('mybuses.tab', tab); } catch {}
   $('tabs').hidden = !tripsReady;
-  { const p = savedFab(); if (p) placeFab(p); }   // the top bar just changed height (tabs appear once trips are known), so re-place the Map button
   pages.trip.hidden = !tripsReady;
   const left = tripsReady && tab === 'trip' ? maxScroll() : 0;
   if (smooth && !calm.matches && Math.abs(pager.scrollLeft - left) > 1) pager.scrollTo({ left, behavior: 'smooth' });
@@ -980,7 +998,7 @@ for (const b of document.querySelectorAll('#tabs button')) b.addEventListener('c
 // glides to the nearer page (or the next one, after a quick flick).
 {
   let start = null, mode = null;   // mode: null until the direction is clear, then 'x' (ours) or 'y' (a normal page scroll)
-  const outside = (t) => !t.closest('#pager, dialog, input, select, textarea, .fab');
+  const outside = (t) => !t.closest('#pager, dialog, input, select, textarea');
   document.addEventListener('touchstart', (e) => {
     start = null; mode = null;
     if (!tripsReady || e.touches.length !== 1 || !outside(e.target)) return;
@@ -1034,7 +1052,11 @@ async function updateIfStale() {
 
 // ---------- boot ----------
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+// The Buses page is exactly the screen below the top bar; it needs the bar's height, which changes once the tabs appear.
+{ const top = document.querySelector('.top'); const setTop = () => document.documentElement.style.setProperty('--top-h', `${top.offsetHeight}px`); setTop(); if ('ResizeObserver' in window) new ResizeObserver(() => { setTop(); setSheet(sheetSize); }).observe(top); }
+setSheet('peek');
 render();
+initMap();
 fixSeedNames();
 initPush();
 initTrips();

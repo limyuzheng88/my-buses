@@ -45,14 +45,15 @@ const fakeLeaflet = readFileSync(path.join(here, 'fake-leaflet.js'), 'utf8');
 const browser = await chromium.launch();
 const al = (id, days, from, to) => ({ id, days, dates: [], from, to, every: 5 });
 const TWO_STOPS = { stops: [
-  { code: '01012', name: 'Hotel Grand Pacific', followed: ['74'], threshold: 10, alarms: [al('a', [1, 2, 3, 4, 5], '07:30', '09:00'), al('b', [6, 0], '10:00', '11:00'), al('c', [1], '12:00', '13:00')] },
-  { code: '83139', name: 'Bugis Stn', followed: ['74'], threshold: 10, alarms: [al('e', [2, 4], '17:30', '18:30')] }], alertsOn: true,
+  { code: '01012', name: 'Hotel Grand Pacific', lat: 1.29685, lng: 103.85254, followed: ['74'], threshold: 10, alarms: [al('a', [1, 2, 3, 4, 5], '07:30', '09:00'), al('b', [6, 0], '10:00', '11:00'), al('c', [1], '12:00', '13:00')] },
+  { code: '83139', name: 'Bugis Stn', lat: 1.30012, lng: 103.85561, followed: ['74'], threshold: 10, alarms: [al('e', [2, 4], '17:30', '18:30')] }], alertsOn: true,
   places: [{ name: 'Office', address: '200 VICTORIA STREET', lat: 1.29911, lng: 103.8556 }] };
 
+const HERE = { latitude: 1.2975, longitude: 103.853 };   // where the test phone says it is: near both test stops
 // A phone: 400 x 700, touch, Singapore time. `permission` is what the notification prompt answers; `seed` is the saved app data.
 async function phone({ seed = TWO_STOPS, permission = 'granted', granted = true } = {}) {
   const ctx = await browser.newContext({ viewport: { width: 400, height: 700 }, hasTouch: true, isMobile: true, timezoneId: 'Asia/Singapore',
-    geolocation: { latitude: 1.3521, longitude: 103.8198 }, permissions: ['geolocation'] });
+    geolocation: HERE, permissions: ['geolocation'] });
   const page = await ctx.newPage();
   page.setDefaultTimeout(5000);
   const errors = []; page.on('pageerror', (e) => errors.push(e.message));
@@ -82,131 +83,171 @@ async function phone({ seed = TWO_STOPS, permission = 'granted', granted = true 
     if (!hit) throw new Error(`${sel} is covered at the spot a finger would tap`);
     await page.touchscreen.tap(x, y);
   };
-  return { ctx, page, errors, drag, scrollY, box, tapHere, settle };
+  // The pull-up panel: open it to "half" with a tap, or to "full" by dragging its grip to the top.
+  const grip = async () => { const b = await box('#sheet-grip'); return [b.x + b.width / 2, b.y + 14]; };
+  const sheetTo = async (size) => {
+    for (let i = 0; i < 3 && (await page.locator('#sheet').getAttribute('data-size')) !== size; i += 1) {
+      const [x, y] = await grip();
+      if (size === 'full') await drag(x, y, x, 40, 10);
+      else if (size === 'peek') await drag(x, y, x, 690, 10);
+      else await page.touchscreen.tap(x, y);
+      await page.waitForTimeout(400);
+    }
+  };
+  const panelScroll = () => page.evaluate(() => Math.round(document.getElementById('sheet-body').scrollTop));
+  const inPanel = async (sel) => page.locator(sel).first().evaluate((e) => {   // fully visible inside the panel's scrolling area (or its top, if taller)
+    const r = e.getBoundingClientRect(), v = document.getElementById('sheet-body').getBoundingClientRect();
+    return r.top >= v.top - 1 && Math.min(r.bottom, r.top + v.height) <= v.bottom + 1;
+  });
+  return { ctx, page, errors, drag, scrollY, box, tapHere, settle, sheetTo, panelScroll, inPanel, grip };
 }
 const onScreen = (b) => b && b.y >= 110 && b.y + Math.min(b.height, 480) <= 700;
 
 // --- 1. Pages and tabs: tap a tab, swipe between pages; the highlight follows
 {
-  const { ctx, page, errors, drag } = await phone();
-  const shown = () => page.evaluate(() => ({ bus: document.getElementById('page-bus').getBoundingClientRect().left, trip: document.getElementById('trip').getBoundingClientRect().left, on: document.querySelector('#tabs button.on').dataset.tab }));
-  ok('opens on the Buses page', (await shown()).on === 'bus' && (await shown()).bus === 16, JSON.stringify(await shown()));
+  const { ctx, page, errors, drag, grip } = await phone();
+  const shown = () => page.evaluate(() => ({ bus: document.getElementById('page-bus').getBoundingClientRect().left, trip: document.getElementById('page-trip').getBoundingClientRect().left, on: document.querySelector('#tabs button.on').dataset.tab }));
+  ok('opens on the Buses page', (await shown()).on === 'bus' && (await shown()).bus === 0, JSON.stringify(await shown()));
   await page.locator('#tabs button[data-tab=trip]').tap(); await page.waitForTimeout(900);
-  ok('tapping the Trips tab slides to Trips', (await shown()).on === 'trip' && (await shown()).trip === 16, JSON.stringify(await shown()));
-  await drag(70, 420, 330, 420);
-  ok('swiping right goes back to Buses', (await shown()).on === 'bus' && (await shown()).bus === 16, JSON.stringify(await shown()));
-  await drag(330, 420, 70, 420);
-  ok('swiping left goes to Trips', (await shown()).on === 'trip', JSON.stringify(await shown()));
-  // swipes that start outside the panels: the empty space under the short Trips page, and the top bar
+  ok('tapping the Trips tab slides to Trips', (await shown()).on === 'trip' && (await shown()).trip === 0, JSON.stringify(await shown()));
+  await drag(70, 300, 330, 300);
+  ok('swiping right on the Trips page goes back to Buses', (await shown()).on === 'bus' && (await shown()).bus === 0, JSON.stringify(await shown()));
+  const [gx, gy] = await grip();
+  await drag(330, gy, 70, gy);
+  ok('swiping left on the panel at the bottom of the map goes to Trips', (await shown()).on === 'trip', JSON.stringify(await shown()));
   ok('the Trips page is short enough to leave empty space below it', await page.evaluate(() => document.getElementById('trip').getBoundingClientRect().bottom < 600));
   await drag(80, 650, 320, 650);
-  ok('swiping on the empty space below the panel goes to Buses', (await shown()).on === 'bus' && (await shown()).bus === 16, JSON.stringify(await shown()));
+  ok('swiping on the empty space below the Trips panel goes to Buses', (await shown()).on === 'bus' && (await shown()).bus === 0, JSON.stringify(await shown()));
   await drag(320, 35, 80, 35);
-  ok('swiping on the top bar goes to Trips', (await shown()).on === 'trip' && (await shown()).trip === 16, JSON.stringify(await shown()));
+  ok('swiping on the top bar goes to Trips', (await shown()).on === 'trip' && (await shown()).trip === 0, JSON.stringify(await shown()));
   await drag(200, 650, 160, 652, 20);
-  ok('a short, slow nudge outside the panels springs back', (await shown()).on === 'trip' && (await shown()).trip === 16, JSON.stringify(await shown()));
-  await page.evaluate(() => { window.scrollTo(0, 0); }); const y0 = await page.evaluate(() => window.scrollY);
-  ok('page snapping is back on after the swipe', await page.evaluate(() => document.getElementById('pager').style.scrollSnapType === ''), String(y0));
+  ok('a short, slow nudge outside the panels springs back', (await shown()).on === 'trip' && (await shown()).trip === 0, JSON.stringify(await shown()));
+  ok('page snapping is back on after the swipe', await page.evaluate(() => document.getElementById('pager').style.scrollSnapType === ''));
   await page.reload(); await page.waitForTimeout(2500);
   ok('reopening the app returns to the last page', (await shown()).on === 'trip', JSON.stringify(await shown()));
   ok('no script errors (pages)', !errors.length, errors.join(' | '));
   await ctx.close();
 }
 
-// --- 2. Buses page: adding and editing never throws the screen around
+// --- 2. The map page: opens where you are, fills the screen, shows your buses on the map
 {
-  const { ctx, page, errors, scrollY, box, tapHere, settle } = await phone();
+  const { ctx, page, errors } = await phone();
+  const m = await page.evaluate(() => ({ centre: window.__map.c, zoom: window.__map.z, you: !!(window.__markers || []).length, docH: document.documentElement.scrollHeight, winH: innerHeight,
+    map: document.getElementById('map').getBoundingClientRect().height, labels: (window.__labels || []).map((l) => l.o.icon.o.html.textContent).sort() }));
+  ok('opens centred on where the phone is, at street level', JSON.stringify(m.centre) === JSON.stringify([HERE.latitude, HERE.longitude]) && m.zoom === 17, JSON.stringify(m));
+  ok('the page fits the screen exactly: no page scrolling on the map', m.docH === m.winH, JSON.stringify(m));
+  ok('the map takes most of the screen (at least 85%)', m.map / m.winH >= 0.85, JSON.stringify(m));
+  ok('your stops show their next bus on the map', JSON.stringify(m.labels) === JSON.stringify(['74 · 4 min', '74 · 4 min']), JSON.stringify(m.labels));
+  ok('the panel line shows your soonest bus', /Hotel Grand Pacific · 74 in 4 min/.test(await page.locator('#sheet-peek').innerText()) && /2 stops/.test(await page.locator('#sheet-peek').innerText()), await page.locator('#sheet-peek').innerText());
+  ok('the panel starts closed, as one line', (await page.locator('#sheet').getAttribute('data-size')) === 'peek' && Math.round((await page.locator('#sheet').boundingBox()).height) === 72);
+  ok('closed, nothing below the one line shows through', !(await page.locator('#mystops h2').isVisible()));
+  ok('no script errors (map page)', !errors.length, errors.join(' | '));
+  await ctx.close();
+}
+
+// --- 3. The pull-up panel: tap, drag, flick; the map controls stay above it
+{
+  const { ctx, page, errors, drag, grip, sheetTo } = await phone();
+  const size = () => page.locator('#sheet').getAttribute('data-size');
+  const [x, y] = await grip();
+  await page.touchscreen.tap(x, y); await page.waitForTimeout(500);
+  ok('tapping the panel opens it halfway', (await size()) === 'half' && (await page.locator('#sheet-grip').getAttribute('aria-expanded')) === 'true');
+  const locate = await page.locator('#map-locate').boundingBox(), sh = await page.locator('#sheet').boundingBox();
+  ok('"go to my location" moves up with the panel', locate.y + locate.height <= sh.y, `${JSON.stringify(locate)} ${JSON.stringify(sh)}`);
+  await sheetTo('full');
+  const full = await page.locator('#sheet').boundingBox(), search = await page.locator('#map-q').boundingBox();
+  ok('dragging it to the top opens it fully, stopping below the search box', (await size()) === 'full' && full.y >= search.y + search.height, `${JSON.stringify(full)} ${JSON.stringify(search)}`);
+  ok('fully open, the locate button steps out of the way', await page.locator('#map-locate').evaluate((e) => getComputedStyle(e).opacity === '0'));
+  ok('open fully, it shows the Bus arrival notifier with your stops', await page.locator('#mystops h2').isVisible() && (await page.locator('#stops .stop').count()) === 2);
+  const [x2, y2] = await grip();
+  await drag(x2, y2, x2, y2 + 140, 3);
+  ok('a quick flick down closes it a step', (await size()) === 'half', await size());
+  await sheetTo('peek');
+  ok('and back down to one line', (await size()) === 'peek');
+  ok('no script errors (panel)', !errors.length, errors.join(' | '));
+  await ctx.close();
+}
+
+// --- 4. Editing your stops in the panel never throws the view around
+{
+  const { ctx, page, errors, scrollY, tapHere, sheetTo, panelScroll, inPanel } = await phone();
+  await sheetTo('full');
   const s2 = '.stop[data-code="83139"]';
   await page.locator(`${s2} button.secondary.small`).evaluate((e) => e.scrollIntoView({ block: 'center' })); await page.waitForTimeout(300);
-  const y0 = await scrollY();
+  const y0 = await panelScroll();
   await tapHere(`${s2} button.secondary.small`); await page.waitForTimeout(900);
-  ok('"Add an alert time" on a lower stop keeps the screen there', (await scrollY()) >= y0 - 5, `${y0} -> ${await scrollY()}`);
-  ok('...and the new alert editor is fully on screen', onScreen(await box(`${s2} .alarm:not(.alarm-line)`)), JSON.stringify(await box(`${s2} .alarm:not(.alarm-line)`)));
-  const y1 = await scrollY();
+  ok('"Add an alert time" on a lower stop keeps the panel where it was', (await panelScroll()) >= y0 - 5, `${y0} -> ${await panelScroll()}`);
+  ok('...and the new alert editor is fully in view', await inPanel(`${s2} .alarm:not(.alarm-line)`));
+  const y1 = await panelScroll();
   await tapHere(`${s2} .alarm:not(.alarm-line) .chip`); await page.waitForTimeout(600);
-  ok('tapping a day does not jump to the top', (await scrollY()) > 100 && Math.abs((await scrollY()) - y1) < 80, `${y1} -> ${await scrollY()}`);
+  ok('tapping a day does not jump to the top', (await panelScroll()) > 50 && Math.abs((await panelScroll()) - y1) < 80, `${y1} -> ${await panelScroll()}`);
   await tapHere(`${s2} .alarm-actions button:has-text("Done")`); await page.waitForTimeout(800);
-  ok('"Done" folds it and keeps it in view', onScreen(await box(`${s2} .alarm-line >> nth=-1`)) && (await scrollY()) > 100, String(await scrollY()));
+  ok('"Done" folds it and keeps it in view', await inPanel(`${s2} .alarm-line >> nth=-1`));
   await page.locator(`${s2} .icon-btn`).first().evaluate((e) => e.scrollIntoView({ block: 'center' })); await page.waitForTimeout(300);
-  const yb = await scrollY();
+  const yb = await panelScroll();
   await tapHere(`${s2} .icon-btn`); await page.waitForTimeout(600);
-  ok('the gear (choose buses) does not jump', Math.abs((await scrollY()) - yb) < 5, `${yb} -> ${await scrollY()}`);
+  ok('the gear (choose buses) does not jump', Math.abs((await panelScroll()) - yb) < 5, `${yb} -> ${await panelScroll()}`);
   page.once('dialog', (d) => d.accept());
   await page.locator('.stop[data-code="01012"] .icon-btn[title="Remove stop"]').evaluate((b) => b.click()); await page.waitForTimeout(600);
   ok('removing a stop with alert times asks first', (await page.locator('.stop[data-code="01012"]').count()) === 0);
-  await page.locator('#q').evaluate((e) => e.scrollIntoView({ block: 'center' }));
-  await page.locator('#q').fill('Hotel'); await page.waitForTimeout(900);
-  await page.locator('#results button').first().tap(); await page.waitForTimeout(600); await settle();
-  ok('adding a stop from search scrolls it into view', onScreen(await box('.stop[data-code="01012"]')), JSON.stringify(await box('.stop[data-code="01012"]')));
+  ok('the page itself never scrolled', (await scrollY()) === 0, String(await scrollY()));
   ok('no script errors (editing)', !errors.length, errors.join(' | '));
   await ctx.close();
 }
 
-// --- 3. The floating "Find stops" button: reachable, draggable, remembered
-{
-  const { ctx, page, errors, drag, box } = await phone();
-  const fab = () => box('#map-open');
-  const f0 = await fab();
-  ok('starts in the bottom-right corner', f0 && Math.round(400 - f0.x - f0.width) === 16 && Math.round(700 - f0.y - f0.height) === 20, JSON.stringify(f0));
-  await page.evaluate(() => window.scrollTo(0, 10000)); await page.waitForTimeout(300);
-  ok('stays put while scrolling', JSON.stringify(await fab()) === JSON.stringify(f0));
-  ok('never covers the stop search at the end of the page', await page.evaluate(() => { const a = document.getElementById('q').getBoundingClientRect(), b = document.getElementById('map-open').getBoundingClientRect(); return a.bottom <= b.top || a.top >= b.bottom; }));
-  await drag(f0.x + f0.width / 2, f0.y + f0.height / 2, 90, 330);
-  const f1 = await fab();
-  ok('dragging moves it, and it settles on the nearer side', Math.round(f1.x) === 16 && Math.abs(f1.y - 300) < 4, JSON.stringify(f1));
-  ok('a drag does not open the map', !(await page.evaluate(() => document.getElementById('map-dialog').open)));
-  await page.reload(); await page.waitForTimeout(2500);
-  ok('its position is remembered', JSON.stringify(await fab()) === JSON.stringify(f1), `${JSON.stringify(f1)} vs ${JSON.stringify(await fab())}`);
-  await page.locator('#q').focus(); await page.waitForTimeout(300);
-  ok('it steps aside while typing', await page.locator('#map-open').evaluate((b) => b.classList.contains('away')));
-  await page.locator('#q').blur(); await page.waitForTimeout(400);
-  await page.locator('#tabs button[data-tab=trip]').tap(); await page.waitForTimeout(900);
-  ok('it is hidden on the Trips page', await page.locator('#map-open').evaluate((b) => getComputedStyle(b).opacity === '0' && getComputedStyle(b).pointerEvents === 'none'));
-  ok('no script errors (button)', !errors.length, errors.join(' | '));
-  await ctx.close();
-}
-
-// --- 4. Finding a stop on the map: tap, live times, centred, add; search for stops and places
+// --- 5. Finding a stop on the map: tap, live times, centred, add; search for stops and places
 {
   const { ctx, page, errors } = await phone({ seed: { ...TWO_STOPS, stops: [TWO_STOPS.stops[1]] } });
-  const st = () => page.evaluate(() => ({ open: document.getElementById('map-dialog').open, centre: window.__map && window.__map.c, zoom: window.__map && window.__map.z, colours: (window.__markers || []).map((m) => m.o.fillColor), panel: document.getElementById('map-pick').innerText }));
-  await page.locator('#map-open').tap(); await page.waitForTimeout(900);
-  ok('"Find stops" opens the map', (await st()).open && /Zoom in/.test((await st()).panel), JSON.stringify(await st()));
-  await page.evaluate(() => window.__map.setView([1.2975, 103.853], 17)); await page.waitForTimeout(800);
-  ok('zoomed in, stops show: new ones blue, saved ones green', JSON.stringify((await st()).colours.sort()) === JSON.stringify(['#38bdf8', '#4ade80']), JSON.stringify(await st()));
-  await page.evaluate(() => window.__markers.find((m) => m.o.fillColor === '#38bdf8').fire('click')); await page.waitForTimeout(1500);
-  const p = await st();
-  ok('tapping a stop selects it (the tap does not also clear it)', /Hotel Grand Pacific/.test(p.panel) && p.colours.includes('#fbbf24'), JSON.stringify(p));
-  ok('its live bus times show without adding it', (await page.locator('#map-pick .svc .svc-no').allInnerTexts()).join(',') === '9,74' && /Updated/.test(p.panel), p.panel);
-  ok('the map centres on the chosen stop', JSON.stringify(p.centre) === JSON.stringify([1.29685, 103.85254]), JSON.stringify(p.centre));
+  const st = () => page.evaluate(() => ({ centre: window.__map && window.__map.c, colours: (window.__markers || []).map((m) => m.o.fillColor), peek: document.getElementById('sheet-peek').innerText, pick: document.getElementById('map-pick').innerText, size: document.getElementById('sheet').dataset.size, pickShown: !document.getElementById('map-pick').hidden }));
+  ok('around you, new stops are blue and yours are green', JSON.stringify((await st()).colours.filter((c) => c !== '#2563eb').sort()) === JSON.stringify(['#38bdf8', '#4ade80']), JSON.stringify(await st()));
+  await page.evaluate(() => { window.__pans = []; window.__markers.find((m) => m.o.fillColor === '#38bdf8').fire('click'); }); await page.waitForTimeout(1500);
+  let p = await st();
+  ok('tapping a stop opens the panel halfway with that stop', p.size === 'half' && p.pickShown && /Hotel Grand Pacific/.test(p.pick) && /Your stops/.test(p.peek), JSON.stringify(p));
+  ok('its live bus times show without adding it', (await page.locator('#map-pick .svc .svc-no').allInnerTexts()).join(',') === '9,74' && /Updated/.test(p.pick), p.pick);
+  ok('the tapped stop is highlighted (the tap does not also clear it)', p.colours.includes('#fbbf24'));
+  const pans = await page.evaluate(() => window.__pans || []);
+  const last = pans[pans.length - 1] || [];
+  const half = Math.round((await page.locator('#page-bus').boundingBox()).height * 0.5), k = Math.pow(2, 17) * 256 / 360;
+  const shiftPx = last.length === 2 ? Math.round((1.29685 - last[0]) * k) : null;
+  ok('the map moves the stop into the middle of the part the panel leaves uncovered', last[1] === 103.85254 && Math.abs(shiftPx - (half - 60) / 2) <= 2, `shift ${shiftPx}px, expected ${(half - 60) / 2} ${JSON.stringify(pans)}`);
   ok('nothing is saved just by looking', !JSON.parse(await page.evaluate(() => localStorage.getItem('mybuses.v1'))).stops.some((s) => s.code === '01012'));
+  await page.locator('#sheet-peek .back').tap(); await page.waitForTimeout(500);
+  ok('"← Your stops" goes back to your stops', !(await st()).pickShown && await page.locator('#mystops').isVisible());
   await page.locator('#map-q').fill('bugis'); await page.waitForTimeout(1300);
   const found = await page.locator('#map-results').innerText();
-  ok('the map search finds bus stops first, then places', /BUS STOPS[\s\S]*Bugis Stn[\s\S]*PLACES[\s\S]*BUGIS JUNCTION/i.test(found), found);
+  ok('the search finds bus stops first, then places', /BUS STOPS[\s\S]*Bugis Stn[\s\S]*PLACES[\s\S]*BUGIS JUNCTION/i.test(found), found);
   await page.locator('#map-results button').first().tap(); await page.waitForTimeout(1300);
-  ok('choosing a stop from the search selects and centres it', /Bugis Stn/.test((await st()).panel) && JSON.stringify((await st()).centre) === JSON.stringify([1.30012, 103.85561]), JSON.stringify(await st()));
+  p = await st();
+  ok('choosing a stop from the search selects it', /Bugis Stn/.test(p.pick), JSON.stringify(p));
   ok('a saved stop says so', await page.locator('#map-pick button.add-it').isDisabled());
   await page.evaluate(() => window.__map.setView([1.2975, 103.853], 17)); await page.waitForTimeout(800);
   await page.evaluate(() => window.__markers.find((m) => m.ll[0] === 1.29685).fire('click')); await page.waitForTimeout(1200);
   await page.locator('#map-pick button.add-it').tap(); await page.waitForTimeout(1500);
-  ok('"Add this stop" closes the map and adds it', !(await st()).open && (await page.locator('.stop[data-code="01012"]').count()) === 1);
+  ok('"Add this stop" adds it and opens your stops on it', (await page.locator('.stop[data-code="01012"]').count()) === 1 && !(await st()).pickShown && (await st()).size === 'full');
+  ok('...and it now carries its next bus on the map', (await page.evaluate(() => (window.__labels || []).length)) === 2);
+  await page.evaluate(() => window.__labels[0].fire('click')); await page.waitForTimeout(800);
+  ok('tapping a label on the map opens that stop', (await st()).pickShown);
+  await page.evaluate(() => window.__map.fire('click')); await page.waitForTimeout(400);
+  ok('tapping empty map clears the choice', !(await st()).pickShown);
   ok('no script errors (map)', !errors.length, errors.join(' | '));
   await ctx.close();
 }
 
-// --- 5. Notifications: asked for at the moment they are first needed
+// --- 6. Notifications: asked for at the moment they are first needed
 {
-  const { ctx, page, errors } = await phone({ seed: { stops: [], alertsOn: false, places: [] }, permission: 'granted', granted: false });
+  const { ctx, page, errors, sheetTo } = await phone({ seed: { stops: [], alertsOn: false, places: [] }, permission: 'granted', granted: false });
   ok('a new phone is not asked on opening', (await page.evaluate(() => window.__asked)) === 0);
-  ok('an empty Buses page explains how to add stops', /No stops yet/.test(await page.locator('#stops').innerText()) && (await page.locator('.welcome .add-it').count()) === 1);
-  await page.locator('#q').fill('Bugis'); await page.waitForTimeout(900); await page.locator('#results button').first().tap(); await page.waitForTimeout(1500);
+  ok('the panel line invites you to tap a stop', /No stops yet/.test(await page.locator('#sheet-peek').innerText()));
+  await page.evaluate(() => window.__markers.find((m) => m.ll[0] === 1.30012).fire('click')); await page.waitForTimeout(1200);
+  await page.locator('#map-pick button.add-it').tap(); await page.waitForTimeout(1500);
   await page.getByText('+ Add an alert time').tap(); await page.waitForTimeout(2500);
   ok('the first alert time asks for permission, and the phone registers', (await page.evaluate(() => window.__asked)) === 1 && JSON.parse(store.get('phones') || '{"ids":[]}').ids.length === 1);
   ok('no script errors (permission)', !errors.length, errors.join(' | '));
   await ctx.close();
 }
 {
-  const { ctx, page } = await phone({ seed: { stops: [TWO_STOPS.stops[1]], alertsOn: false, places: [] }, permission: 'denied', granted: false });
+  const { ctx, page, sheetTo } = await phone({ seed: { stops: [TWO_STOPS.stops[1]], alertsOn: false, places: [] }, permission: 'denied', granted: false });
+  await sheetTo('full');
   ok('alert times without permission offer an Allow button', /not allowed on this phone yet/.test(await page.locator('.push-ask').first().innerText()));
   await page.locator('.push-ask button').first().tap(); await page.waitForTimeout(1200);
   ok('if refused, it explains how to unblock', /blocked for this site/.test(await page.locator('.stop .note.warn').first().innerText()));
