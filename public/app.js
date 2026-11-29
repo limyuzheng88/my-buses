@@ -900,7 +900,13 @@ async function initMap() {
     clearTimeout(mapTimer); mapTimer = setTimeout(loadMapStops, 200);
     const c = stopMap.getCenter(); try { localStorage.setItem('mybuses.mapView', JSON.stringify({ lat: c.lat, lng: c.lng, z: stopMap.getZoom() })); } catch {}
   });
-  stopMap.on('click', () => { showMapResults([]); if (mapPicked) { mapPicked = null; showPick(); loadMapStops(); } });   // tapping empty map clears the choice
+  // Tapping empty map puts the panel away: it clears the stop you were looking at and closes the panel to its one line.
+  // (Leaflet does not count a drag as a tap, so panning the map leaves the panel as it is.)
+  stopMap.on('click', () => {
+    showMapResults([]);
+    if (mapPicked) { mapPicked = null; showPick(); loadMapStops(); }
+    if (sheetSize !== 'peek') setSheet('peek');
+  });
   if ('ResizeObserver' in window) { let lastH = 0; new ResizeObserver(() => { const hgt = $('map').offsetHeight; if (Math.abs(hgt - lastH) < 2) return; lastH = hgt; stopMap.invalidateSize(); }).observe($('map')); }
   // Show something at once (where you last looked, or all of Singapore), then move to where you are as soon as the phone says.
   if (saved && saved.lat) stopMap.setView([saved.lat, saved.lng], saved.z || 16); else stopMap.setView(SG_CENTRE, 12);
