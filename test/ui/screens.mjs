@@ -171,6 +171,36 @@ const onScreen = (b) => b && b.y >= 110 && b.y + Math.min(b.height, 480) <= 700;
   await ctx.close();
 }
 
+// --- 3b. Back to the full-screen map: the phone's Back button closes the panel, and the map returns to where you are
+{
+  const { ctx, page, errors, sheetTo } = await phone({ seed: { ...TWO_STOPS, stops: [TWO_STOPS.stops[1]] } });
+  const st = () => page.evaluate(() => ({ size: document.getElementById('sheet').dataset.size, picked: !document.getElementById('map-pick').hidden, centre: window.__map.c, panel: history.state && history.state.panel === true }));
+  const atMe = (c) => Math.abs(c[0] - HERE.latitude) < 1e-6 && Math.abs(c[1] - HERE.longitude) < 1e-6;
+  await page.evaluate(() => window.__map.setView([1.2990, 103.8560], 17)); await page.waitForTimeout(800);   // you have moved the map away from yourself
+  await page.evaluate(() => window.__markers.find((m) => m.o.fillColor === '#38bdf8').fire('click')); await page.waitForTimeout(1000);
+  ok('looking at a stop: panel open', (await st()).size === 'half' && (await st()).picked, JSON.stringify(await st()));
+  await page.goBack(); await page.waitForTimeout(1000);
+  let s = await st();
+  ok('the phone\'s Back button closes the panel and clears the stop', s.size === 'peek' && !s.picked, JSON.stringify(s));
+  ok('...and the full-screen map is centred on where you are', atMe(s.centre), JSON.stringify(s.centre));
+  ok('...and you are still in the app', page.url().startsWith('http://localhost:3703'), page.url());
+  await sheetTo('half');
+  ok('opening your stops adds a Back step too', (await st()).panel);
+  await page.goBack(); await page.waitForTimeout(800);
+  ok('Back closes your stops as well', (await st()).size === 'peek');
+  await page.evaluate(() => window.__map.setView([1.2990, 103.8560], 17)); await page.waitForTimeout(800);
+  await page.evaluate(() => window.__markers.find((m) => m.o.fillColor === '#38bdf8').fire('click')); await page.waitForTimeout(1000);
+  await page.evaluate(() => window.__map.fire('click')); await page.waitForTimeout(1000);
+  s = await st();
+  ok('closing by tapping the map also returns the map to where you are', s.size === 'peek' && atMe(s.centre), JSON.stringify(s));
+  ok('...and leaves no extra Back step behind', !s.panel, JSON.stringify(s));
+  await sheetTo('half'); await sheetTo('peek'); await page.waitForTimeout(800);
+  s = await st();
+  ok('dragging the panel down does the same', s.size === 'peek' && atMe(s.centre) && !s.panel, JSON.stringify(s));
+  ok('no script errors (back)', !errors.length, errors.join(' | '));
+  await ctx.close();
+}
+
 // --- 4. Editing your stops in the panel never throws the view around
 {
   const { ctx, page, errors, scrollY, tapHere, sheetTo, panelScroll, inPanel } = await phone();
