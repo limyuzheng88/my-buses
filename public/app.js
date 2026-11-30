@@ -715,7 +715,22 @@ function applySheet(px) {
   $('page-bus').style.setProperty('--sheet-h', `${Math.round(px)}px`);
   sheet.style.setProperty('--sheet-h', `${Math.round(px)}px`);
 }
+// Opening the panel adds a step to the phone's history, so the phone's Back button (or back gesture) closes it again
+// instead of leaving the app. Closing it any other way removes that step, so Back never has to be pressed twice.
+let panelInHistory = false, skipNextPop = false;
+window.addEventListener('popstate', () => {
+  if (skipNextPop) { skipNextPop = false; return; }
+  if (panelInHistory) { panelInHistory = false; if (sheetSize !== 'peek') setSheet('peek'); }
+});
 function setSheet(size) {
+  const was = sheetSize;
+  if (was === 'peek' && size !== 'peek' && !panelInHistory) { history.pushState({ panel: true }, ''); panelInHistory = true; }
+  if (was !== 'peek' && size === 'peek') {
+    if (panelInHistory) { panelInHistory = false; skipNextPop = true; history.back(); }
+    // Back to the full-screen map: let go of any stop you were looking at, and return to where you are.
+    if (mapPicked) { mapPicked = null; showPick(); loadMapStops(); }
+    goToMe(false, true);
+  }
   sheetSize = size;
   sheet.dataset.size = size;
   $('page-bus').dataset.sheet = size;
@@ -904,17 +919,21 @@ async function initMap() {
   // (Leaflet does not count a drag as a tap, so panning the map leaves the panel as it is.)
   stopMap.on('click', () => {
     showMapResults([]);
-    if (mapPicked) { mapPicked = null; showPick(); loadMapStops(); }
-    if (sheetSize !== 'peek') setSheet('peek');
+    if (sheetSize !== 'peek') setSheet('peek');   // closing also clears the chosen stop and returns the map to you
+    else if (mapPicked) { mapPicked = null; showPick(); loadMapStops(); }
   });
   if ('ResizeObserver' in window) { let lastH = 0; new ResizeObserver(() => { const hgt = $('map').offsetHeight; if (Math.abs(hgt - lastH) < 2) return; lastH = hgt; stopMap.invalidateSize(); }).observe($('map')); }
   // Show something at once (where you last looked, or all of Singapore), then move to where you are as soon as the phone says.
   if (saved && saved.lat) stopMap.setView([saved.lat, saved.lng], saved.z || 16); else stopMap.setView(SG_CENTRE, 12);
   goToMe(false);
 }
-async function goToMe(fromButton) {
+async function goToMe(fromButton, keepZoom = false) {   // keepZoom: stay at your zoom (at least street level) rather than jumping to 17
   if (!stopMap) return;
-  try { const fix = await getFix(); stopMap.setView([fix.lat, fix.lng], 17); showYou(fix); }
+  try {
+    const fix = await getFix();
+    stopMap.setView([fix.lat, fix.lng], keepZoom ? Math.max(SHOW_STOPS_FROM_ZOOM, stopMap.getZoom()) : 17, { animate: !window.matchMedia('(prefers-reduced-motion: reduce)').matches });
+    showYou(fix);
+  }
   catch (e) { if (fromButton) $('sheet-peek').replaceChildren(h('span', { class: 'peek-main' }, e.message)); }
 }
 $('map-locate').addEventListener('click', () => goToMe(true));
