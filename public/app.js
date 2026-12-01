@@ -718,18 +718,25 @@ function applySheet(px) {
 // Opening the panel adds a step to the phone's history, so the phone's Back button (or back gesture) closes it again
 // instead of leaving the app. Closing it any other way removes that step, so Back never has to be pressed twice.
 let panelInHistory = false, skipNextPop = false;
+// The map view as it was just before the panel opened, so closing the panel can put it back. If you move the map yourself
+// while the panel is open, that view is dropped and the map stays where you left it.
+let viewBeforePanel = null;
 window.addEventListener('popstate', () => {
   if (skipNextPop) { skipNextPop = false; return; }
   if (panelInHistory) { panelInHistory = false; if (sheetSize !== 'peek') setSheet('peek'); }
 });
 function setSheet(size) {
   const was = sheetSize;
-  if (was === 'peek' && size !== 'peek' && !panelInHistory) { history.pushState({ panel: true }, ''); panelInHistory = true; }
+  if (was === 'peek' && size !== 'peek') {
+    if (!panelInHistory) { history.pushState({ panel: true }, ''); panelInHistory = true; }
+    if (stopMap) { const c = stopMap.getCenter(); viewBeforePanel = { lat: c.lat, lng: c.lng, z: stopMap.getZoom() }; }
+  }
   if (was !== 'peek' && size === 'peek') {
     if (panelInHistory) { panelInHistory = false; skipNextPop = true; history.back(); }
-    // Back to the full-screen map: let go of any stop you were looking at, and return to where you are.
+    // Back to the full-screen map: let go of any stop you were looking at, and put the map back where it was before the panel opened.
     if (mapPicked) { mapPicked = null; showPick(); loadMapStops(); }
-    goToMe(false, true);
+    if (stopMap && viewBeforePanel) stopMap.setView([viewBeforePanel.lat, viewBeforePanel.lng], viewBeforePanel.z, { animate: !window.matchMedia('(prefers-reduced-motion: reduce)').matches });
+    viewBeforePanel = null;
   }
   sheetSize = size;
   sheet.dataset.size = size;
@@ -911,6 +918,7 @@ async function initMap() {
     attribution: '<a href="https://www.onemap.gov.sg/" target="_blank" rel="noopener">OneMap</a> © contributors | <a href="https://www.sla.gov.sg/" target="_blank" rel="noopener">Singapore Land Authority</a>' }).addTo(stopMap);
   stopRenderer = L.canvas({ padding: 0.5, tolerance: 12 });
   placeLayer = L.layerGroup().addTo(stopMap); stopLayer = L.layerGroup().addTo(stopMap); labelLayer = L.layerGroup().addTo(stopMap); youLayer = L.layerGroup().addTo(stopMap);
+  stopMap.on('dragstart', () => { viewBeforePanel = null; });   // you moved the map yourself: closing the panel leaves it there
   stopMap.on('moveend', () => {
     clearTimeout(mapTimer); mapTimer = setTimeout(loadMapStops, 200);
     const c = stopMap.getCenter(); try { localStorage.setItem('mybuses.mapView', JSON.stringify({ lat: c.lat, lng: c.lng, z: stopMap.getZoom() })); } catch {}
