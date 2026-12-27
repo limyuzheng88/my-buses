@@ -2,11 +2,16 @@
 // unless the marker was made with bubblingMouseEvents: false.
 (() => {
   const evts = () => { const h = {}; return { on(e, f) { (h[e] = h[e] || []).push(f); return this; }, _fire(e, a) { (h[e] || []).forEach((f) => f(a)); } }; };
-  window.__markers = [];
+  window.__markers = []; window.__lines = []; window.__routeDots = []; window.__fits = [];
+  const forget = (it) => { for (const k of ['__labels', '__lines', '__routeDots']) { const a = window[k]; if (a && a.includes(it)) a.splice(a.indexOf(it), 1); } };
   window.L = {
-    canvas(o) { window.__canvas = o; return { canvas: true, o }; },
+    canvas(o) { if (!o.pane) window.__canvas = o; return { canvas: true, o }; },
+    latLngBounds(pts) { return { pts }; },
+    polyline(pts, o) { return { pts, o, addTo(g) { g.items.push(this); window.__lines.push(this); return this; } }; },
     map(id, opts) { const m = Object.assign(evts(), { c: [0, 0], z: 0, opts,
       fire(e, a) { this._fire(e, a); },
+      createPane(name) { const p = { name, style: {} }; (this.panes = this.panes || {})[name] = p; return p; },
+      fitBounds(b, o) { window.__fits.push({ n: b.pts.length, o }); const la = b.pts.map((p) => p[0]), ln = b.pts.map((p) => p[1]); this.c = [(Math.min(...la) + Math.max(...la)) / 2, (Math.min(...ln) + Math.max(...ln)) / 2]; this.z = o && o.maxZoom ? Math.min(16, o.maxZoom) : 16; this.fire('moveend'); return this; },
       setView(c, z) { this.c = c; this.z = z; this.fire('moveend'); return this; }, getZoom() { return this.z; },
       getCenter() { return { lat: this.c[0], lng: this.c[1] }; },
       getBounds() { const d = 0.004 * Math.pow(2, 17 - this.z); const [la, ln] = this.c; return { getSouth: () => la - d, getNorth: () => la + d, getWest: () => ln - d, getEast: () => ln + d }; },
@@ -17,9 +22,9 @@
     marker(ll, o) { const mk = Object.assign(evts(), { ll, o, fire(e, a) { this._fire(e, a); if (e === 'click' && o.bubblingMouseEvents !== false) window.__map.fire('click', a); },
       addTo(g) { g.items.push(this); (window.__labels = window.__labels || []).push(this); return this; } }); return mk; },
     tileLayer(url) { window.__tiles = url; return { addTo() { return this; } }; },
-    layerGroup() { const items = []; return { items, addTo() { return this; }, clearLayers() { for (const it of items) { if (window.__labels && window.__labels.includes(it)) window.__labels.splice(window.__labels.indexOf(it), 1); } items.length = 0; if (this === window.__stopsLayer) window.__markers.length = 0; } }; },
+    layerGroup() { const items = []; return { items, addTo() { return this; }, clearLayers() { for (const it of items) forget(it); items.length = 0; if (this === window.__stopsLayer) window.__markers.length = 0; } }; },
     circleMarker(ll, o) { const mk = Object.assign(evts(), { ll, o,
       fire(e, a) { this._fire(e, a); if (e === 'click' && o.bubblingMouseEvents !== false) window.__map.fire('click', a); },
-      addTo(g) { g.items.push(this); if (!window.__stopsLayer && (o.radius === 8 || o.radius === 11)) window.__stopsLayer = g; if (g === window.__stopsLayer) window.__markers.push(this); return this; } }); return mk; },
+      addTo(g) { g.items.push(this); if (o.renderer && o.renderer.o && o.renderer.o.pane === 'route') { window.__routeDots.push(this); return this; } if (!window.__stopsLayer && (o.radius === 8 || o.radius === 11)) window.__stopsLayer = g; if (g === window.__stopsLayer) window.__markers.push(this); return this; } }); return mk; },
   };
 })();

@@ -34,7 +34,8 @@ main { margin: 0; }
 
 .svc { display: grid; grid-template-columns: 56px 1fr auto; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
 .svc.off { opacity: .45; }
-.svc-no { font-size: 20px; font-weight: 700; }
+.svc-no { font-size: 20px; font-weight: 700; font-family: inherit; color: inherit; background: none; border: 0; border-bottom: 2px dotted var(--line); border-radius: 0; padding: 0 0 1px; justify-self: start; cursor: pointer; }
+.svc-no:active { color: #f472b6; }
 .etas { display: flex; gap: 14px; flex-wrap: wrap; }
 .eta { display: flex; flex-direction: column; align-items: center; min-width: 44px; }
 .eta b { font-size: 20px; font-variant-numeric: tabular-nums; }
@@ -201,3 +202,11 @@ dialog.log::backdrop { background: rgba(2, 6, 23, .7); }
    behind the search box, so it steps out of the way. */
 .sheet[data-size="peek"]:not(.dragging) .sheet-body { visibility: hidden; }
 .busview[data-sheet="full"] .map-locate { opacity: 0; pointer-events: none; }
+
+/* The route of a bus, floating under the search box */
+.route-chip { position: absolute; z-index: 18; top: 62px; left: 12px; right: 12px; max-width: 560px; margin: 0 auto; display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; background: rgba(15, 23, 42, .94); border: 1px solid #f472b6; border-radius: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.4); font-size: 14px; }
+.route-chip[hidden] { display: none; }
+.route-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.route-what b { display: inline-block; background: #f472b6; color: #0f172a; border-radius: 6px; padding: 1px 7px; margin-right: 2px; }
+.route-what small { color: var(--muted); margin-left: 6px; }
+.route-chip button { flex: none; width: 36px; height: 36px; border-radius: 9px; border: 1px solid var(--line); background: var(--card); color: var(--text); font-size: 16px; cursor: pointer; }

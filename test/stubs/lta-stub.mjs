@@ -15,6 +15,14 @@ http.createServer((req, res) => {
         NextBus2: { EstimatedArrival: '', Load: '', Feature: '', Type: '' },
         NextBus3: { EstimatedArrival: '', Load: '', Feature: '', Type: '' } } ] }));
   }
+  if (u.pathname.endsWith('/BusRoutes')) {   // bus 74 both ways between the two test stops (split across two pages), bus 9 one way
+    const skip = Number(u.searchParams.get('$skip') || 0);
+    const r = (ServiceNo, Direction, StopSequence, BusStopCode) => ({ ServiceNo, Operator: 'SBST', Direction, StopSequence, BusStopCode, Distance: 0 });
+    const filler = Array.from({ length: 497 }, (_, i) => r('999', 1, i + 1, i % 2 ? '83139' : '01012'));   // a full first page of 500
+    const value = skip === 0 ? [r('74', 1, 2, '01012'), r('74', 1, 1, '83139'), r('74', 2, 2, '83139'), ...filler]
+      : skip === 500 ? [r('74', 2, 1, '01012'), r('9', 1, 1, '01012'), r('9', 1, 2, '83139')] : [];
+    return res.end(JSON.stringify({ value }));
+  }
   if (u.pathname.endsWith('/BusStops')) {
     const skip = Number(u.searchParams.get('$skip') || 0);
     const value = skip === 0 ? [{ BusStopCode: '01012', RoadName: 'Test Rd', Description: 'Opp Test Blk', Latitude: 1.3, Longitude: 103.8 }] : [];

@@ -161,7 +161,7 @@ function stopCard(stop) {
   if (!isEditing && followedSet.size) {
     // Followed services that are not in the feed at all right now
     const missing = [...followedSet].filter((n) => !services.some((s) => s.service === n));
-    for (const n of missing) card.append(h('div', { class: 'svc off' }, h('div', { class: 'svc-no' }, n), h('div', { class: 'note' }, 'No estimate yet'), h('div')));
+    for (const n of missing) card.append(h('div', { class: 'svc off' }, busNo(stop.code, n), h('div', { class: 'note' }, 'No estimate yet'), h('div')));
   }
 
   card.append(h('div', { class: 'thresh' }, 'Say "Leave now" when a followed bus is within',
@@ -265,6 +265,10 @@ async function stopAlarm(stop, al) {
   render();
 }
 
+// The bus number: tap it to see that bus's route on the map.
+function busNo(code, service) {
+  return h('button', { type: 'button', class: 'svc-no', 'aria-label': `Show the route of bus ${service} on the map`, onclick: () => showRoute(service, code) }, service);
+}
 function serviceRow(stop, svc, followed, isEditing) {
   const etas = h('div', { class: 'etas' });
   if (!svc.buses.length) etas.append(h('span', { class: 'note' }, 'No estimate yet'));
@@ -277,7 +281,7 @@ function serviceRow(stop, svc, followed, isEditing) {
   const follow = isEditing
     ? h('label', { class: 'follow' }, h('input', { type: 'checkbox', checked: followed, onchange: (e) => toggleFollow(stop, svc.service, e.target.checked) }), 'follow')
     : h('div');
-  return h('div', { class: `svc${isEditing && !followed ? ' off' : ''}` }, h('div', { class: 'svc-no' }, svc.service), etas, follow);
+  return h('div', { class: `svc${isEditing && !followed ? ' off' : ''}` }, busNo(stop.code, svc.service), etas, follow);
 }
 
 function toggleFollow(stop, service, on) {
@@ -839,7 +843,7 @@ function previewRows() {
   if (!preview.data) { box.append(h('div', { class: 'empty' }, `Couldn't load bus times (${preview.error}). Retrying…`)); return box; }
   const services = preview.data.services || [];
   if (!services.length) box.append(h('div', { class: 'empty' }, 'No service right now. Buses may not be running at this hour.'));
-  const asStop = { threshold: 10 };   // not a saved stop: highlight buses within 10 min, as a new stop would
+  const asStop = { threshold: 10, code: preview.code };   // not a saved stop: highlight buses within 10 min, as a new stop would
   for (const svc of services) box.append(serviceRow(asStop, svc, false, false));
   box.append(h('div', { class: 'map-preview-at' }, preview.error ? 'Showing last known times; refresh failed.' : `Updated ${new Date(preview.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })} · refreshes every 20 s`));
   return box;
@@ -917,6 +921,11 @@ async function initMap() {
   L.tileLayer('https://www.onemap.gov.sg/maps/tiles/Default/{z}/{x}/{y}.png', { maxZoom: 19, detectRetina: true,
     attribution: '<a href="https://www.onemap.gov.sg/" target="_blank" rel="noopener">OneMap</a> © contributors | <a href="https://www.sla.gov.sg/" target="_blank" rel="noopener">Singapore Land Authority</a>' }).addTo(stopMap);
   stopRenderer = L.canvas({ padding: 0.5, tolerance: 12 });
+  // The route is drawn in its own layer above the stop dots, so it stays visible. That layer lets taps through, so the stop
+  // dots under it (shown once zoomed in) can still be tapped for their bus times.
+  const routePane = stopMap.createPane('route'); routePane.style.zIndex = 450; routePane.style.pointerEvents = 'none';
+  routeRenderer = L.canvas({ pane: 'route', padding: 0.5, tolerance: 12 });
+  routeLayer = L.layerGroup().addTo(stopMap);
   placeLayer = L.layerGroup().addTo(stopMap); stopLayer = L.layerGroup().addTo(stopMap); labelLayer = L.layerGroup().addTo(stopMap); youLayer = L.layerGroup().addTo(stopMap);
   stopMap.on('dragstart', () => { viewBeforePanel = null; });   // you moved the map yourself: closing the panel leaves it there
   stopMap.on('moveend', () => {
@@ -945,6 +954,48 @@ async function goToMe(fromButton, keepZoom = false) {   // keepZoom: stay at you
   catch (e) { if (fromButton) $('sheet-peek').replaceChildren(h('span', { class: 'peek-main' }, e.message)); }
 }
 $('map-locate').addEventListener('click', () => goToMe(true));
+
+// ---- a bus's route: its stops in order, joined by a line, with a chip saying where it goes ----
+// LTA gives the stops of each route but not the roads between them, so the line goes straight from stop to stop.
+let routeLayer = null, routeRenderer = null, route = null;   // route: { service, stop, direction, directions }
+const routeChip = $('route-chip');
+async function showRoute(service, code, dir) {
+  if (!stopMap) return;
+  if (sheetSize !== 'peek') setSheet('peek');   // close the panel so the whole map shows the route
+  route = { service, stop: code };
+  routeLayer.clearLayers();
+  routeChip.hidden = false;
+  routeChip.replaceChildren(h('span', { class: 'route-what' }, h('b', {}, service), ' Loading route…'), closeRouteBtn());
+  let st, r;
+  try {
+    const res = await fetch(`/api/bus-route?service=${encodeURIComponent(service)}&stop=${encodeURIComponent(code || '')}${dir ? `&dir=${dir}` : ''}`);
+    st = res.status; r = await res.json();
+  } catch { st = 0; r = {}; }
+  if (!route || route.service !== service || route.stop !== code) return;   // another route was asked for meanwhile
+  if (st !== 200) {
+    routeChip.replaceChildren(h('span', { class: 'route-what' }, h('b', {}, service), ' ', r.preparing ? 'Bus routes are still being downloaded. Try again in a few minutes.' : r.error || 'Could not load the route.'), closeRouteBtn());
+    return;
+  }
+  route = { service, stop: code, direction: r.direction, directions: r.directions };
+  const pts = r.stops.filter((s) => s.lat).map((s) => [s.lat, s.lng]);
+  L.polyline(pts, { renderer: routeRenderer, color: '#f472b6', weight: 5, opacity: 0.9, interactive: false }).addTo(routeLayer);
+  r.stops.forEach((s, i) => {
+    if (!s.lat) return;
+    const here = i === r.at;
+    L.circleMarker([s.lat, s.lng], { renderer: routeRenderer, interactive: false, radius: here ? 9 : 5, weight: here ? 3 : 2, color: here ? '#0f172a' : '#f472b6', fillColor: here ? '#fbbf24' : '#fff', fillOpacity: 1 })
+      .addTo(routeLayer);
+  });
+  routeChip.replaceChildren(...[
+    h('span', { class: 'route-what' }, h('b', {}, service), ' to ', h('span', { class: 'route-to' }, r.to), h('small', {}, `${r.stops.length} stops`)),
+    r.directions > 1 ? h('button', { type: 'button', class: 'route-flip', 'aria-label': 'Show the other direction', onclick: () => showRoute(service, code, r.direction === 1 ? 2 : 1) }, '⇄') : null,
+    closeRouteBtn()].filter(Boolean));
+  if (pts.length) {
+    const pad = Math.round(sheetHeights().peek + 24);
+    stopMap.fitBounds(L.latLngBounds(pts), { paddingTopLeft: [24, 120], paddingBottomRight: [24, pad], maxZoom: 17, animate: !window.matchMedia('(prefers-reduced-motion: reduce)').matches });
+  }
+}
+function closeRouteBtn() { return h('button', { type: 'button', class: 'route-close', 'aria-label': 'Hide the route', onclick: hideRoute }, '✕'); }
+function hideRoute() { route = null; if (routeLayer) routeLayer.clearLayers(); routeChip.hidden = true; routeChip.replaceChildren(); }
 
 // ---- search: bus stops (by name or code) and places (addresses, buildings, postal codes) together ----
 const mapResults = $('map-results');
