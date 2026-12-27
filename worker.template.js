@@ -894,6 +894,87 @@ async function schedulerStatus(env) {
   return { lastRun: sgClock(c.lastRun), minutesAgo: ago, healthy: ago <= 12, lastSend: c.lastSend ? sgClock(c.lastSend) : null, lastError: c.lastError ? `${sgClock(c.lastError.t)} ${c.lastError.message}` : null };
 }
 
+// ---------- bus routes ----------
+// LTA publishes every service's stops in order (BusRoutes, about 26,000 rows in pages of 500). That is far too much to
+// fetch, or even to hold, in one run on the free plan (10 ms of processing), so the every-minute job fetches two pages a
+// minute and stores each batch as its own small part, plus an index of which parts hold which bus. A full download takes
+// about half an hour after a deploy, and is redone once a week. Parts are written into one of two sets ("a" and "b") in
+// turn, so the routes from last week keep working while this week's are downloading.
+//   routes:meta              { at, gen, parts, services }   (the finished download; read once a minute)
+//   routes:idx               { gen, svc: { "74": [3, 4] } }   which parts hold each bus
+//   routes:<gen>:<n>         { "74": { "1": "1:83139,2:01012,...", "2": "..." } }   stop sequence and code, per direction
+//   routes:build             { gen, skip, n, svc, started }   the download in progress
+const ROUTES_MAX_AGE = 7 * 864e5;
+async function refreshRoutes(env, now = Date.now()) {
+  if (!env.KV || !env.LTA_ACCOUNT_KEY) return null;
+  const meta = await kGet(env, 'routes:meta');
+  if (meta && meta.at && now - meta.at < ROUTES_MAX_AGE) return null;
+  let b = await kGet(env, 'routes:build');
+  if (!b || now - b.started > 2 * 864e5) b = { gen: meta && meta.gen === 'a' ? 'b' : 'a', skip: 0, n: 0, svc: {}, started: now };   // start over if a download stalled for days
+  const pages = Number(env.ROUTE_PAGES_PER_RUN) || 2;
+  const part = {};
+  let last = false;
+  for (let i = 0; i < pages && !last; i += 1) {
+    const rows = (await lta(env, `BusRoutes?$skip=${b.skip}`)).value || [];
+    for (const r of rows) {
+      const dirs = (part[String(r.ServiceNo)] ||= {}), d = String(r.Direction);
+      dirs[d] = (dirs[d] ? `${dirs[d]},` : '') + `${Number(r.StopSequence)}:${r.BusStopCode}`;
+    }
+    b.skip += 500;
+    last = rows.length < 500;
+  }
+  if (Object.keys(part).length) {
+    await kPut(env, `routes:${b.gen}:${b.n}`, part);
+    for (const svc of Object.keys(part)) (b.svc[svc] ||= []).push(b.n);
+    b.n += 1;
+  }
+  if (!last) { await kPut(env, 'routes:build', b); return { building: b.skip }; }
+  await kPut(env, 'routes:idx', { gen: b.gen, svc: b.svc });
+  await kPut(env, 'routes:meta', { at: now, gen: b.gen, parts: b.n, services: Object.keys(b.svc).length });
+  await kPut(env, 'routes:build', null);
+  routeCache.clear();
+  return { built: Object.keys(b.svc).length };
+}
+// Kept while this Worker instance stays warm, so tapping through a few routes costs few storage reads.
+const routeCache = new Map();   // 'idx' -> { at, v }, 'routes:a:3' -> { at, v }
+async function cachedGet(env, key) {
+  const c = routeCache.get(key);
+  if (c && Date.now() - c.at < 3600e3) return c.v;
+  const v = await kGet(env, key);
+  if (v) routeCache.set(key, { at: Date.now(), v });
+  return v;
+}
+let stopIndex = null;   // code -> [code, name, road, lat, lng]
+const stopByCode = (code) => (stopIndex ||= new Map(STOPS.map((x) => [x[0], x]))).get(code);
+// One service's route through a stop. A service usually runs in two directions and many stops are served by both;
+// unless a direction is asked for, the one leaving from the stop is chosen (not the one ending there), else direction 1.
+async function busRoute(env, service, stop, dir) {
+  const idx = env.KV ? await cachedGet(env, 'routes:idx') : null;
+  if (!idx) {
+    const b = env.KV ? await kGet(env, 'routes:build') : null;
+    return { status: 503, body: { error: 'Bus routes are still being downloaded from LTA. Try again in a few minutes.', preparing: true, progress: b ? b.skip : 0 } };
+  }
+  const where = idx.svc[service];
+  if (!where) return { status: 404, body: { error: `No route found for bus ${service}` } };
+  const lists = {};   // direction -> [[sequence, code], ...]
+  for (const n of where) {
+    const part = await cachedGet(env, `routes:${idx.gen}:${n}`);
+    for (const [d, s] of Object.entries((part && part[service]) || {})) for (const x of s.split(',')) { const [q, code] = x.split(':'); (lists[d] ||= []).push([Number(q), code]); }
+  }
+  const dirs = Object.keys(lists).sort();
+  if (!dirs.length) return { status: 404, body: { error: `No route found for bus ${service}` } };
+  const pickOf = (d) => { const codes = lists[d].sort((x, y) => x[0] - y[0]).map((x) => x[1]); return { d, codes, i: codes.indexOf(stop) }; };
+  let pick = null;
+  if (dir && lists[dir]) pick = pickOf(dir);
+  else for (const d of dirs) {
+    const c = pickOf(d);
+    if (!pick) pick = c;
+    else if (c.i >= 0 && (pick.i < 0 || (pick.i === pick.codes.length - 1 && c.i < c.codes.length - 1))) pick = c;
+  }
+  const stops = pick.codes.map((code) => { const x = stopByCode(code); return x ? { code, name: x[1], lat: x[3], lng: x[4] } : { code, name: `Stop ${code}` }; });
+  return { status: 200, body: { service, direction: Number(pick.d), directions: dirs.length, from: stops[0].name, to: stops[stops.length - 1].name, at: pick.i, stops, updated: (await cachedGet(env, 'routes:meta') || {}).at || null } };
+}
+
 // The every-minute job: bus alert times, the planned trip's departure alert, then calendar leave alerts.
 async function runAlerts(env, now = Date.now(), force = false) {
   if (!pushReady(env) || !env.LTA_ACCOUNT_KEY) return { skipped: 'push is not configured' };
@@ -917,7 +998,9 @@ async function beat(env, ts, result, error) {
 export default {
   async scheduled(event, env, ctx) {
     const ts = event.scheduledTime || Date.now();
-    ctx.waitUntil(runAlerts(env, ts).then((r) => beat(env, ts, r, null), (e) => { console.error('alerts failed:', e.message); return beat(env, ts, null, e.message); }).catch(() => {}));
+    // Alerts first, so they are never delayed; then a step of the bus-route download, when one is due.
+    ctx.waitUntil(runAlerts(env, ts).then((r) => beat(env, ts, r, null), (e) => { console.error('alerts failed:', e.message); return beat(env, ts, null, e.message); }).catch(() => {})
+      .then(() => refreshRoutes(env, ts)).catch((e) => console.error('routes refresh failed:', e.message)));
   },
 
   async fetch(request, env) {
@@ -934,8 +1017,14 @@ export default {
         return json(200, await getArrivals(env, stop));
       }
       if (url.pathname === '/api/stops') return json(200, { stops: searchStops(url.searchParams.get('q') || '') });
+      if (url.pathname === '/api/bus-route') {
+        const service = (url.searchParams.get('service') || '').trim().toUpperCase(), stop = url.searchParams.get('stop') || '';
+        if (!/^[0-9A-Z]{1,5}$/.test(service)) return json(400, { error: 'service must be a bus number, such as 74 or 961M' });
+        const r = await busRoute(env, service, stop, url.searchParams.get('dir'));
+        return json(r.status, r.body);
+      }
       if (url.pathname === '/api/stops/area') { const r = stopsInArea(url.searchParams.get('box')); return r ? json(200, r) : json(400, { error: 'box must be south,west,north,east' }); }
-      if (url.pathname === '/api/status') return json(200, { mock: false, hosted: true, build: BUILD, stops: STOPS.length, push: pushReady(env), trips: tripsReady(env), calendar: googleReady(env), scheduler: await schedulerStatus(env), ...(await keyInfo(env)) });
+      if (url.pathname === '/api/status') return json(200, { mock: false, hosted: true, build: BUILD, stops: STOPS.length, push: pushReady(env), trips: tripsReady(env), calendar: googleReady(env), scheduler: await schedulerStatus(env), routes: env.KV ? ((await kGet(env, 'routes:meta')) || { building: true }) : null, ...(await keyInfo(env)) });
 
       const asset = ASSETS[url.pathname === '/' ? '/index.html' : url.pathname];
       if (asset) return new Response(asset.body, { headers: { 'content-type': asset.type, 'cache-control': 'no-cache' } });

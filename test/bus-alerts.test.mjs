@@ -149,4 +149,34 @@ ok('410 removes the device', phones().length === 0);
 ok('run without the token is hidden', (await call('/api/push/run?force=1'))[0] === 404 && (await call('/api/push/run?force=1&token=wrong'))[0] === 404);
 ok('run with the token in a header works', (await call('/api/push/run', { headers: { authorization: 'Bearer owner-token' } }))[0] === 200);
 ok('run does not exist when no token is set on the Worker', (await call('/api/push/run?token=owner-token', undefined, { ...env, RUN_TOKEN: undefined }))[0] === 404);
+// --- bus routes: downloaded by the every-minute job into storage, then looked up by service and stop
+{ const rs = new Map(); let rWrites = 0;
+  const rKV = { get: async (k, t) => { const v = rs.get(k); return v == null ? null : t === 'json' ? JSON.parse(v) : v; }, put: async (k, v) => { rWrites++; rs.set(k, v); }, delete: async (k) => rs.delete(k) };
+  const renv = { LTA_ACCOUNT_KEY: 'testkey', LTA_BASE: env.LTA_BASE, KV: rKV, ROUTE_PAGES_PER_RUN: '1' };   // one page a minute, to see it build up
+  const [s0, b0] = await call('/api/bus-route?service=74&stop=01012', undefined, renv);
+  ok('before the routes are downloaded, the app is told they are on their way', s0 === 503 && b0.preparing === true, JSON.stringify(b0));
+  let p; await w.scheduled({ scheduledTime: Date.now() }, renv, { waitUntil: (x) => { p = x; } }); await p;
+  const [s05, b05] = await call('/api/bus-route?service=74&stop=01012', undefined, renv);
+  ok('a minute later, the download is under way and not used half-done', s05 === 503 && b05.progress === 500 && !rs.has('routes:meta'), JSON.stringify(b05));
+  p = null; await w.scheduled({ scheduledTime: Date.now() }, renv, { waitUntil: (x) => { p = x; } }); await p;
+  const meta = JSON.parse(rs.get('routes:meta') || '{}');
+  ok('the next minute finishes it: stored in small parts with an index', meta.services === 3 && meta.parts === 2 && meta.gen === 'a' && rs.has('routes:a:0') && rs.has('routes:a:1') && !rs.has('routes:build'), [...rs.keys()].join(','));
+  ok('no stored part is big', Math.max(...[...rs.entries()].filter(([k]) => k.startsWith('routes:')).map(([, v]) => v.length)) < 20000);
+  const [s1, r1] = await call('/api/bus-route?service=74&stop=01012', undefined, renv);
+  ok('a route is found, with its stops in order and their positions', s1 === 200 && r1.stops.map((x) => x.code).join() === '01012,83139' && r1.stops[1].lat === 1.30012 && r1.stops[0].name === 'Hotel Grand Pacific', JSON.stringify(r1));
+  ok('it picks the direction that leaves from the stop, not the one ending there', r1.direction === 2 && r1.at === 0 && r1.to === 'Bugis Stn' && r1.directions === 2, JSON.stringify(r1));
+  const [, r2] = await call('/api/bus-route?service=74&stop=83139', undefined, renv);
+  ok('...and from the other end, the other direction', r2.direction === 1 && r2.at === 0 && r2.stops.map((x) => x.code).join() === '83139,01012', JSON.stringify(r2));
+  const [, r4] = await call('/api/bus-route?service=74&stop=01012&dir=1', undefined, renv);
+  ok('the other direction can be asked for', r4.direction === 1 && r4.at === 1 && r4.to === 'Hotel Grand Pacific', JSON.stringify(r4));
+  ok('a bus number with letters is accepted, and an unknown one is not found', (await call('/api/bus-route?service=961m&stop=01012', undefined, renv))[0] === 404);
+  ok('a bad bus number is refused', (await call('/api/bus-route?service=7%3B4&stop=01012', undefined, renv))[0] === 400);
+  const before = rWrites;
+  p = null; await w.scheduled({ scheduledTime: Date.now() + 60e3 }, renv, { waitUntil: (x) => { p = x; } }); await p;
+  ok('once stored, the job leaves the routes alone until they are a week old', rWrites === before, `${before} -> ${rWrites}`);
+  p = null; await w.scheduled({ scheduledTime: Date.now() + 8 * 864e5 }, renv, { waitUntil: (x) => { p = x; } }); await p;
+  ok('a week on, it downloads again into the other set, while last week\'s routes still work', JSON.parse(rs.get('routes:build')).gen === 'b' && rs.has('routes:b:0') && (await call('/api/bus-route?service=74&stop=01012', undefined, renv))[0] === 200);
+  p = null; await w.scheduled({ scheduledTime: Date.now() + 8 * 864e5 + 60e3 }, renv, { waitUntil: (x) => { p = x; } }); await p;
+  ok('...and switches to the new set when done', JSON.parse(rs.get('routes:meta')).gen === 'b' && JSON.parse(rs.get('routes:idx')).gen === 'b');
+}
 srv.close();
