@@ -2,7 +2,7 @@
 
 A phone-friendly web app for Singapore bus commuters, running free on Cloudflare Workers.
 
-- **Bus arrival notifier.** Opens on a full-screen map centred on where you are. Your stops show their next bus on the map; the pull-up panel holds their live arrival times (LTA DataMall) and the notifications you set for chosen days and times. Tap any stop to see its times without saving it. Tap a bus's row to see its route on the map around the stop (its stops in order, joined by straight lines with arrows showing the way it goes; LTA publishes stops, not road paths). The every-minute schedule downloads the routes from LTA a little at a time, about half an hour after the first deploy, then weekly.
+- **Bus arrival notifier.** Opens on a full-screen map centred on where you are. Your stops show their next bus on the map; the pull-up panel holds their live arrival times (LTA DataMall) and the notifications you set for chosen days and times. Tap any stop to see its times without saving it. Double-tap and hold, then slide down or up, to zoom in or out with one finger. Tap a bus's row to see its route on the map around the stop (its stops in order, joined by straight lines with arrows showing the way it goes; LTA publishes stops, not road paths). The every-minute schedule downloads the routes from LTA a little at a time, about half an hour after the first deploy, then weekly.
 - **Trip departure notifier.** Plans a public transport route (OneMap) and notifies you before you need to leave, for routes you plan and for Google Calendar appointments.
 
 ## How it is put together

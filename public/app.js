@@ -878,7 +878,15 @@ function centreOnPicked() {
 // ---- the dots, and the live times beside your stops ----
 async function loadMapStops() {
   if (!stopMap) return;
-  if (stopMap.getZoom() < SHOW_STOPS_FROM_ZOOM) { stopLayer.clearLayers(); areaStops = []; refreshLabels(); return; }
+  if (stopMap.getZoom() < SHOW_STOPS_FROM_ZOOM) {
+    stopLayer.clearLayers(); areaStops = [];
+    // Zoomed out, only the stops of the route on show can be tapped: invisible targets under its dots (which ignore taps).
+    for (const st of routeStops) {
+      L.circleMarker([st.lat, st.lng], { renderer: stopRenderer, bubblingMouseEvents: false, radius: 7, opacity: 0, fillOpacity: 0 })
+        .on('click', () => pickStop(st)).addTo(stopLayer);
+    }
+    refreshLabels(); return;
+  }
   const b = stopMap.getBounds();
   try {
     const r = await (await fetch(`/api/stops/area?box=${[b.getSouth(), b.getWest(), b.getNorth(), b.getEast()].map((v) => v.toFixed(5)).join(',')}`)).json();
@@ -923,7 +931,9 @@ async function initMap() {
   try { await loadLeaflet(); } catch (e) { $('sheet-peek').replaceChildren(h('span', { class: 'peek-main' }, e.message)); return; }
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem('mybuses.mapView')); } catch {}
-  stopMap = L.map('map', { zoomControl: false, maxBounds: [[1.13, 103.55], [1.50, 104.15]], minZoom: 11, maxZoom: 19 });
+  // zoomSnap 0.25: zoom can rest between whole levels, so the one-finger zoom below moves smoothly.
+  stopMap = L.map('map', { zoomControl: false, zoomSnap: 0.25, maxBounds: [[1.13, 103.55], [1.50, 104.15]], minZoom: 11, maxZoom: 19 });
+  oneFingerZoom();
   L.tileLayer('https://www.onemap.gov.sg/maps/tiles/Default/{z}/{x}/{y}.png', { maxZoom: 19, detectRetina: true,
     attribution: '<a href="https://www.onemap.gov.sg/" target="_blank" rel="noopener">OneMap</a> © contributors | <a href="https://www.sla.gov.sg/" target="_blank" rel="noopener">Singapore Land Authority</a>' }).addTo(stopMap);
   stopRenderer = L.canvas({ padding: 0.5, tolerance: 12 });
@@ -973,7 +983,7 @@ async function showRoute(service, code, dir) {
   viewBeforePanel = null;   // closing the panel afterwards leaves the route in view, rather than jumping back
   route = { service, stop: code };
   markRouteRows();
-  routeLayer.clearLayers(); routePts = []; arrowLayer.clearLayers();
+  routeLayer.clearLayers(); routePts = []; routeStops = []; arrowLayer.clearLayers();
   routeChip.hidden = false;
   routeChip.replaceChildren(h('span', { class: 'route-what' }, h('b', {}, service), ' Loading route…'), closeRouteBtn());
   let st, r;
@@ -1001,17 +1011,19 @@ async function showRoute(service, code, dir) {
     r.directions > 1 ? h('button', { type: 'button', class: 'route-flip', 'aria-label': 'Show the other direction', onclick: () => showRoute(service, code, r.direction === 1 ? 2 : 1) }, '⇄') : null,
     closeRouteBtn()].filter(Boolean));
   routePts = pts; drawArrows();
-  // Keep your zoom, and centre the stop you came from in the part of the map the panel leaves uncovered.
+  routeStops = r.stops.filter((x) => x.lat); loadMapStops();
+  // Zoom out a fixed amount from your view, to show more of the route, with the stop you came from centred. Your zoom
+  // before the first route is kept (switching buses or directions doesn't zoom out further), for when the route is put away.
   const from = r.stops[r.at];
   if (from && from.lat) {
-    stopMap.invalidateSize({ pan: false });
-    const z = stopMap.getZoom(), p = stopMap.project([from.lat, from.lng], z).add([0, (sheetHeights()[sheetSize] - 60) / 2]);
-    stopMap.setView(stopMap.unproject(p, z), z, { animate: !window.matchMedia('(prefers-reduced-motion: reduce)').matches });
+    if (!routeView) routeView = { z: stopMap.getZoom() };
+    routeView.lat = from.lat; routeView.lng = from.lng;
+    centreStopAt(from, Math.max(stopMap.getMinZoom(), routeView.z - ROUTE_ZOOM_OUT));
   }
 }
 // Arrows along the route show which way the bus goes: one in the middle of each gap between stops that is long enough on
 // screen to hold one, so they never crowd when zoomed out. Redrawn when the zoom changes.
-let routePts = [], arrowLayer = null;
+let routePts = [], arrowLayer = null, routeStops = [];   // routeStops: the route's stops, tappable when zoomed out
 function drawArrows() {
   if (!arrowLayer) return;
   arrowLayer.clearLayers();
@@ -1033,7 +1045,76 @@ function markRouteRows() {
   const key = route ? `${route.stop}|${route.service}` : null;
   for (const el of document.querySelectorAll('[data-route]')) { const on = el.dataset.route === key; el.classList.toggle('route-on', on); el.setAttribute('aria-pressed', String(on)); }
 }
-function hideRoute() { route = null; markRouteRows(); routePts = []; if (routeLayer) routeLayer.clearLayers(); if (arrowLayer) arrowLayer.clearLayers(); routeChip.hidden = true; routeChip.replaceChildren(); }
+// Put the stop in the middle of the part of the map the panel leaves uncovered, at zoom z.
+function centreStopAt(st, z) {
+  stopMap.invalidateSize({ pan: false });
+  const p = stopMap.project([st.lat, st.lng], z).add([0, (sheetHeights()[sheetSize] - 60) / 2]);
+  stopMap.setView(stopMap.unproject(p, z), z, { animate: !window.matchMedia('(prefers-reduced-motion: reduce)').matches });
+}
+const ROUTE_ZOOM_OUT = 2;   // zoom levels: each one shows twice as far in every direction
+let routeView = null;       // { z, lat, lng }: your zoom before the route, and the stop the route was shown from
+function hideRoute() {
+  // Back to your zoom from before the route, with that stop centred.
+  if (routeView && stopMap && routeView.lat) centreStopAt(routeView, routeView.z);
+  routeView = null;
+  route = null; markRouteRows(); routeStops = []; loadMapStops(); routePts = []; if (routeLayer) routeLayer.clearLayers(); if (arrowLayer) arrowLayer.clearLayers(); routeChip.hidden = true; routeChip.replaceChildren(); }
+
+// ---- one-finger zoom, as in Google Maps: double-tap and hold, then slide down to zoom in or up to zoom out ----
+// A plain double-tap zooms in one level. Leaflet has neither on touch screens in this form, so the map's touches are
+// watched here first (capture phase) and kept from Leaflet while this gesture is going on, so the map does not also pan.
+const ZOOM_PX_PER_LEVEL = 120;   // slide this far for one zoom level
+const ZOOM_DOWN_ZOOMS_IN = true; // Google Maps' way round
+function oneFingerZoom() {
+  const el = stopMap.getContainer();
+  let lastTap = null, g = null, swallowClick = 0;   // g: the gesture in progress
+  const fingers = new Set();
+  const pt = (e) => stopMap.mouseEventToContainerPoint(e);
+  el.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch') return;
+    if (g && g.done) g = null;
+    fingers.add(e.pointerId);
+    if (fingers.size > 1) { g = null; lastTap = null; return; }   // two fingers: Leaflet's pinch
+    const now = Date.now(), p = { x: e.clientX, y: e.clientY };
+    if (lastTap && now - lastTap.t < 300 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 40) {
+      g = { id: e.pointerId, y: e.clientY, z: stopMap.getZoom(), at: pt(e), moved: false };
+      lastTap = null;
+      e.stopPropagation(); e.preventDefault();
+    }
+  }, true);
+  el.addEventListener('pointermove', (e) => {
+    if (!g || g.done || e.pointerId !== g.id) return;
+    e.stopPropagation(); e.preventDefault();
+    const dy = e.clientY - g.y;
+    if (!g.moved && Math.abs(dy) < 8) return;
+    g.moved = true;
+    const z = g.z + ((ZOOM_DOWN_ZOOMS_IN ? 1 : -1) * dy) / ZOOM_PX_PER_LEVEL;
+    stopMap.setZoomAround(g.at, Math.min(stopMap.getMaxZoom(), Math.max(stopMap.getMinZoom(), z)), { animate: false });
+  }, true);
+  const end = (e) => {
+    fingers.delete(e.pointerId);
+    if (g && !g.done && e.pointerId === g.id) {
+      e.stopPropagation(); e.preventDefault();
+      if (!g.moved && e.type === 'pointerup') stopMap.setZoomAround(g.at, Math.min(stopMap.getMaxZoom(), Math.round(g.z) + 1));   // plain double-tap
+      viewBeforePanel = null;   // you moved the map yourself
+      g.done = true; swallowClick = Date.now();   // its touchend, which follows, is kept from Leaflet too
+      return;
+    }
+    if (e.type === 'pointerup' && fingers.size === 0) lastTap = { t: Date.now(), x: e.clientX, y: e.clientY };
+  };
+  el.addEventListener('pointerup', end, true);
+  el.addEventListener('pointercancel', end, true);
+  // On phones Leaflet listens to touch events (sent just after the pointer events above): keep this gesture's from it too.
+  for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+    el.addEventListener(type, (e) => {
+      if (!g) return;
+      e.stopPropagation(); if (type === 'touchmove' && e.cancelable) e.preventDefault();
+      if ((type === 'touchend' || type === 'touchcancel') && g.done) g = null;
+    }, { capture: true, passive: false });
+  }
+  // The second tap must not also count as a tap on the map (which would close the panel), nor as Leaflet's own
+  // double-tap zoom (which would zoom a second time). A mouse double-click still zooms as before.
+  for (const type of ['click', 'dblclick']) el.addEventListener(type, (e) => { if (Date.now() - swallowClick < 400) { e.stopPropagation(); e.preventDefault(); } }, true);
+}
 
 // ---- search: bus stops (by name or code) and places (addresses, buildings, postal codes) together ----
 const mapResults = $('map-results');

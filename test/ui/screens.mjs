@@ -222,19 +222,21 @@ const onScreen = (b) => b && b.y >= 110 && b.y + Math.min(b.height, 480) <= 700;
   ok('the route is drawn: a line through its stops, in order', s.size === 'half' && s.lines.length === 1 && s.lines[0] === 2 && s.dots === 2, JSON.stringify(s));
   ok('the stop you tapped from stands out on the route', s.here.length === 1 && s.here[0] === '1.29685,103.85254', JSON.stringify(s));
   ok('the chip says which bus and where it is going', /^74 to Bugis Stn ?2 stops ⇄ ✕$/.test(s.chip), JSON.stringify(s));
-  ok('the map keeps your zoom (no zooming out to the whole route) and centres the stop in the map above the panel', s.fits === 0 && s.zoom === 17 && s.centre[0] < 1.29685 - 8e-4 && s.centre[0] > 1.29685 - 25e-4 && Math.abs(s.centre[1] - 103.85254) < 1e-6, JSON.stringify(s));
+  ok('the map zooms out two levels (not to the whole route) and centres the stop in the map above the panel', s.fits === 0 && s.zoom === 15 && s.centre[0] < 1.29685 - 3e-3 && s.centre[0] > 1.29685 - 1e-2 && Math.abs(s.centre[1] - 103.85254) < 1e-6, JSON.stringify(s));
   ok('the tapped row is highlighted in the route\'s colour, and only that row', s.on.length === 1 && s.on[0] === '01012|74@stops' && (await page.locator('.svc.route-on').first().evaluate((e) => getComputedStyle(e).backgroundColor)) === 'rgba(244, 114, 182, 0.16)', JSON.stringify(s));
   ok('the line is see-through and drawn above the stop dots', s.lineOpacity < 0.6 && Number(s.aboveStops) > 400, JSON.stringify(s));
   ok('an arrow shows which way the bus goes (from Hotel Grand Pacific up and right to Bugis Stn)', s.arrows.length === 1 && Number(s.arrows[0]) < -20 && Number(s.arrows[0]) > -70, JSON.stringify(s));
   await page.evaluate(() => { window.__map.setView(window.__map.c, 13); window.__map.fire('zoomend'); }); await page.waitForTimeout(200);
   ok('zoomed out, arrows that would crowd are left out', (await rt()).arrows.length === 0, JSON.stringify(await rt()));
-  await page.evaluate(() => { window.__map.setView(window.__map.c, 17); window.__map.fire('zoomend'); }); await page.waitForTimeout(200);
+  await page.evaluate(() => { window.__map.setView(window.__map.c, 15); window.__map.fire('zoomend'); }); await page.waitForTimeout(200);
   await page.locator('#stops .svc.route-on').tap(); await page.waitForTimeout(300);
-  ok('tapping the highlighted row again takes the route away', (await rt()).chip === null && !(await rt()).on.length && !(await rt()).lines.length, JSON.stringify(await rt()));
+  s = await rt();
+  ok('tapping the highlighted row again takes the route away', s.chip === null && !s.on.length && !s.lines.length, JSON.stringify(s));
+  ok('...and zooms back to how you had it, with that stop centred', s.zoom === 17 && Math.abs(s.centre[1] - 103.85254) < 1e-6 && s.centre[0] < 1.29685 && s.centre[0] > 1.29685 - 25e-4, JSON.stringify(s));
   await page.locator('#stops .svc').first().tap(); await page.waitForTimeout(800);
   await page.locator('.route-flip').tap(); await page.waitForTimeout(800);
   s = await rt();
-  ok('⇄ shows the other direction, arrow turned round', /^74 to Hotel Grand Pacific/.test(s.chip) && s.lines.length === 1 && s.dots === 2 && s.arrows.length === 1 && Number(s.arrows[0]) > 110, JSON.stringify(s));
+  ok('⇄ shows the other direction, arrow turned round, without zooming out further', s.zoom === 15 && /^74 to Hotel Grand Pacific/.test(s.chip) && s.lines.length === 1 && s.dots === 2 && s.arrows.length === 1 && Number(s.arrows[0]) > 110, JSON.stringify(s));
   ok('the route lets taps through to the stop dots under it', s.dots && (await page.evaluate(() => window.__map.panes.route.style.pointerEvents === 'none' && window.__routeDots.every((d) => d.o.interactive === false))));
   await page.evaluate(() => window.__markers.find((m) => m.ll[0] === 1.29685).fire('click')); await page.waitForTimeout(1000);
   s = await rt();
@@ -251,6 +253,33 @@ const onScreen = (b) => b && b.y >= 110 && b.y + Math.min(b.height, 480) <= 700;
   if (await f.count()) { await f.tap(); await page.waitForTimeout(400); ok('ticking "follow" while editing does not open a route', (await rt()).chip === null && (await page.locator('#sheet').getAttribute('data-size')) === 'full'); }
   else ok('editing shows the follow boxes', false, 'no .follow found');
   ok('no script errors (route)', !errors.length, errors.join(' | '));
+  await ctx.close();
+}
+
+// --- 3d. One-finger zoom: double-tap and hold, slide down to zoom in, up to zoom out; plain double-tap zooms in
+{
+  const { ctx, page, errors } = await phone();
+  const cdp = await ctx.newCDPSession(page);
+  const t = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  const z = () => page.evaluate(() => window.__map.z);
+  const gesture = async (dy) => {
+    await t('touchStart', 200, 300); await t('touchEnd', 200, 300); await page.waitForTimeout(80);
+    await t('touchStart', 200, 300);
+    for (let i = 1; i <= 8; i += 1) { await t('touchMove', 200, 300 + (dy * i) / 8); await page.waitForTimeout(16); }
+    await t('touchEnd', 200, 300 + dy); await page.waitForTimeout(400);
+  };
+  await page.evaluate(() => window.__map.setView([1.2975, 103.853], 15)); await page.waitForTimeout(300);
+  await gesture(120);
+  ok('double-tap, hold and slide down zooms in', (await z()) === 16, String(await z()));
+  await gesture(-240);
+  ok('...slide up zooms out', (await z()) === 14, String(await z()));
+  await gesture(0);
+  ok('a plain double-tap zooms in one level', (await z()) === 15, String(await z()));
+  const before = await z();
+  await t('touchStart', 200, 300); await t('touchEnd', 200, 300); await page.waitForTimeout(500);
+  await t('touchStart', 200, 300); for (let i = 1; i <= 5; i += 1) await t('touchMove', 200, 300 + i * 20); await t('touchEnd', 200, 400); await page.waitForTimeout(300);
+  ok('two taps far apart in time do nothing special (the second is an ordinary drag)', (await z()) === before, String(await z()));
+  ok('no script errors (zoom)', !errors.length, errors.join(' | '));
   await ctx.close();
 }
 
