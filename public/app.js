@@ -268,8 +268,10 @@ async function stopAlarm(stop, al) {
 // A bus's row: tap anywhere on it (except its "follow" box) to see that bus's route on the map.
 function busNo(code, service) { return h('div', { class: 'svc-no' }, service); }
 function routeRow(code, service, cls, ...kids) {
-  const go = () => showRoute(service, code);
-  return h('div', { class: `${cls} tappable`, role: 'button', tabindex: 0, 'aria-label': `Bus ${service}: show its route on the map`,
+  // Tapping the highlighted row again takes its route off the map.
+  const go = () => (route && route.service === service && route.stop === code ? hideRoute() : showRoute(service, code));
+  const on = route && route.service === service && route.stop === code;   // the row whose route is on the map is highlighted
+  return h('div', { class: `${cls} tappable${on ? ' route-on' : ''}`, role: 'button', tabindex: 0, 'aria-pressed': String(!!on), 'data-route': `${code}|${service}`, 'aria-label': `Bus ${service}: show its route on the map`,
     onclick: (e) => { if (!e.target.closest('.follow')) go(); },
     onkeydown: (e) => { if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest('.follow')) { e.preventDefault(); go(); } } }, ...kids);
 }
@@ -966,8 +968,11 @@ let routeLayer = null, routeRenderer = null, route = null;   // route: { service
 const routeChip = $('route-chip');
 async function showRoute(service, code, dir) {
   if (!stopMap) return;
-  if (sheetSize !== 'peek') setSheet('peek');   // close the panel so the whole map shows the route
+  // The panel stays open (only a full-height panel drops to half, so the map can show the route above it).
+  if (sheetSize === 'full') setSheet('half');
+  viewBeforePanel = null;   // closing the panel afterwards leaves the route in view, rather than jumping back
   route = { service, stop: code };
+  markRouteRows();
   routeLayer.clearLayers(); routePts = []; arrowLayer.clearLayers();
   routeChip.hidden = false;
   routeChip.replaceChildren(h('span', { class: 'route-what' }, h('b', {}, service), ' Loading route…'), closeRouteBtn());
@@ -978,6 +983,7 @@ async function showRoute(service, code, dir) {
   } catch { st = 0; r = {}; }
   if (!route || route.service !== service || route.stop !== code) return;   // another route was asked for meanwhile
   if (st !== 200) {
+    route = null; markRouteRows();   // nothing is drawn, so nothing is highlighted, and tapping the row again tries again
     routeChip.replaceChildren(h('span', { class: 'route-what' }, h('b', {}, service), ' ', r.preparing ? 'Bus routes are still being downloaded. Try again in a few minutes.' : r.error || 'Could not load the route.'), closeRouteBtn());
     return;
   }
@@ -998,7 +1004,8 @@ async function showRoute(service, code, dir) {
   // Keep your zoom, and centre the stop you came from in the part of the map the panel leaves uncovered.
   const from = r.stops[r.at];
   if (from && from.lat) {
-    const z = stopMap.getZoom(), p = stopMap.project([from.lat, from.lng], z).add([0, (sheetHeights().peek - 60) / 2]);
+    stopMap.invalidateSize({ pan: false });
+    const z = stopMap.getZoom(), p = stopMap.project([from.lat, from.lng], z).add([0, (sheetHeights()[sheetSize] - 60) / 2]);
     stopMap.setView(stopMap.unproject(p, z), z, { animate: !window.matchMedia('(prefers-reduced-motion: reduce)').matches });
   }
 }
@@ -1021,7 +1028,12 @@ function drawArrows() {
   }
 }
 function closeRouteBtn() { return h('button', { type: 'button', class: 'route-close', 'aria-label': 'Hide the route', onclick: hideRoute }, '✕'); }
-function hideRoute() { route = null; routePts = []; if (routeLayer) routeLayer.clearLayers(); if (arrowLayer) arrowLayer.clearLayers(); routeChip.hidden = true; routeChip.replaceChildren(); }
+// Highlight the row(s) for the route on the map, in the route's colour, and no others.
+function markRouteRows() {
+  const key = route ? `${route.stop}|${route.service}` : null;
+  for (const el of document.querySelectorAll('[data-route]')) { const on = el.dataset.route === key; el.classList.toggle('route-on', on); el.setAttribute('aria-pressed', String(on)); }
+}
+function hideRoute() { route = null; markRouteRows(); routePts = []; if (routeLayer) routeLayer.clearLayers(); if (arrowLayer) arrowLayer.clearLayers(); routeChip.hidden = true; routeChip.replaceChildren(); }
 
 // ---- search: bus stops (by name or code) and places (addresses, buildings, postal codes) together ----
 const mapResults = $('map-results');
