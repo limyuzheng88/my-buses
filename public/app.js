@@ -161,7 +161,7 @@ function stopCard(stop) {
   if (!isEditing && followedSet.size) {
     // Followed services that are not in the feed at all right now
     const missing = [...followedSet].filter((n) => !services.some((s) => s.service === n));
-    for (const n of missing) card.append(h('div', { class: 'svc off' }, busNo(stop.code, n), h('div', { class: 'note' }, 'No estimate yet'), h('div')));
+    for (const n of missing) card.append(routeRow(stop.code, n, 'svc off', busNo(stop.code, n), h('div', { class: 'note' }, 'No estimate yet'), h('div')));
   }
 
   card.append(h('div', { class: 'thresh' }, 'Say "Leave now" when a followed bus is within',
@@ -265,9 +265,13 @@ async function stopAlarm(stop, al) {
   render();
 }
 
-// The bus number: tap it to see that bus's route on the map.
-function busNo(code, service) {
-  return h('button', { type: 'button', class: 'svc-no', 'aria-label': `Show the route of bus ${service} on the map`, onclick: () => showRoute(service, code) }, service);
+// A bus's row: tap anywhere on it (except its "follow" box) to see that bus's route on the map.
+function busNo(code, service) { return h('div', { class: 'svc-no' }, service); }
+function routeRow(code, service, cls, ...kids) {
+  const go = () => showRoute(service, code);
+  return h('div', { class: `${cls} tappable`, role: 'button', tabindex: 0, 'aria-label': `Bus ${service}: show its route on the map`,
+    onclick: (e) => { if (!e.target.closest('.follow')) go(); },
+    onkeydown: (e) => { if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest('.follow')) { e.preventDefault(); go(); } } }, ...kids);
 }
 function serviceRow(stop, svc, followed, isEditing) {
   const etas = h('div', { class: 'etas' });
@@ -281,7 +285,7 @@ function serviceRow(stop, svc, followed, isEditing) {
   const follow = isEditing
     ? h('label', { class: 'follow' }, h('input', { type: 'checkbox', checked: followed, onchange: (e) => toggleFollow(stop, svc.service, e.target.checked) }), 'follow')
     : h('div');
-  return h('div', { class: `svc${isEditing && !followed ? ' off' : ''}` }, busNo(stop.code, svc.service), etas, follow);
+  return routeRow(stop.code, svc.service, `svc${isEditing && !followed ? ' off' : ''}`, busNo(stop.code, svc.service), etas, follow);
 }
 
 function toggleFollow(stop, service, on) {
@@ -925,7 +929,8 @@ async function initMap() {
   // dots under it (shown once zoomed in) can still be tapped for their bus times.
   const routePane = stopMap.createPane('route'); routePane.style.zIndex = 450; routePane.style.pointerEvents = 'none';
   routeRenderer = L.canvas({ pane: 'route', padding: 0.5, tolerance: 12 });
-  routeLayer = L.layerGroup().addTo(stopMap);
+  routeLayer = L.layerGroup().addTo(stopMap); arrowLayer = L.layerGroup().addTo(stopMap);
+  stopMap.on('zoomend', () => { if (routePts.length) drawArrows(); });
   placeLayer = L.layerGroup().addTo(stopMap); stopLayer = L.layerGroup().addTo(stopMap); labelLayer = L.layerGroup().addTo(stopMap); youLayer = L.layerGroup().addTo(stopMap);
   stopMap.on('dragstart', () => { viewBeforePanel = null; });   // you moved the map yourself: closing the panel leaves it there
   stopMap.on('moveend', () => {
@@ -963,7 +968,7 @@ async function showRoute(service, code, dir) {
   if (!stopMap) return;
   if (sheetSize !== 'peek') setSheet('peek');   // close the panel so the whole map shows the route
   route = { service, stop: code };
-  routeLayer.clearLayers();
+  routeLayer.clearLayers(); routePts = []; arrowLayer.clearLayers();
   routeChip.hidden = false;
   routeChip.replaceChildren(h('span', { class: 'route-what' }, h('b', {}, service), ' Loading route…'), closeRouteBtn());
   let st, r;
@@ -978,24 +983,45 @@ async function showRoute(service, code, dir) {
   }
   route = { service, stop: code, direction: r.direction, directions: r.directions };
   const pts = r.stops.filter((s) => s.lat).map((s) => [s.lat, s.lng]);
-  L.polyline(pts, { renderer: routeRenderer, color: '#f472b6', weight: 5, opacity: 0.9, interactive: false }).addTo(routeLayer);
+  L.polyline(pts, { renderer: routeRenderer, color: '#f472b6', weight: 5, opacity: 0.45, interactive: false }).addTo(routeLayer);
   r.stops.forEach((s, i) => {
     if (!s.lat) return;
     const here = i === r.at;
-    L.circleMarker([s.lat, s.lng], { renderer: routeRenderer, interactive: false, radius: here ? 9 : 5, weight: here ? 3 : 2, color: here ? '#0f172a' : '#f472b6', fillColor: here ? '#fbbf24' : '#fff', fillOpacity: 1 })
+    L.circleMarker([s.lat, s.lng], { renderer: routeRenderer, interactive: false, radius: here ? 9 : 5, weight: here ? 3 : 2, color: here ? '#0f172a' : '#f472b6', opacity: here ? 1 : 0.7, fillColor: here ? '#fbbf24' : '#fff', fillOpacity: here ? 1 : 0.7 })
       .addTo(routeLayer);
   });
   routeChip.replaceChildren(...[
     h('span', { class: 'route-what' }, h('b', {}, service), ' to ', h('span', { class: 'route-to' }, r.to), h('small', {}, `${r.stops.length} stops`)),
     r.directions > 1 ? h('button', { type: 'button', class: 'route-flip', 'aria-label': 'Show the other direction', onclick: () => showRoute(service, code, r.direction === 1 ? 2 : 1) }, '⇄') : null,
     closeRouteBtn()].filter(Boolean));
-  if (pts.length) {
-    const pad = Math.round(sheetHeights().peek + 24);
-    stopMap.fitBounds(L.latLngBounds(pts), { paddingTopLeft: [24, 120], paddingBottomRight: [24, pad], maxZoom: 17, animate: !window.matchMedia('(prefers-reduced-motion: reduce)').matches });
+  routePts = pts; drawArrows();
+  // Keep your zoom, and centre the stop you came from in the part of the map the panel leaves uncovered.
+  const from = r.stops[r.at];
+  if (from && from.lat) {
+    const z = stopMap.getZoom(), p = stopMap.project([from.lat, from.lng], z).add([0, (sheetHeights().peek - 60) / 2]);
+    stopMap.setView(stopMap.unproject(p, z), z, { animate: !window.matchMedia('(prefers-reduced-motion: reduce)').matches });
+  }
+}
+// Arrows along the route show which way the bus goes: one in the middle of each gap between stops that is long enough on
+// screen to hold one, so they never crowd when zoomed out. Redrawn when the zoom changes.
+let routePts = [], arrowLayer = null;
+function drawArrows() {
+  if (!arrowLayer) return;
+  arrowLayer.clearLayers();
+  const z = stopMap.getZoom();
+  for (let i = 1; i < routePts.length; i += 1) {
+    const a = stopMap.project(routePts[i - 1], z), b = stopMap.project(routePts[i], z);
+    const dx = b.x - a.x, dy = b.y - a.y;
+    if (Math.hypot(dx, dy) < 44) continue;
+    const deg = Math.round((Math.atan2(dy, dx) * 180) / Math.PI);
+    const mid = [(routePts[i - 1][0] + routePts[i][0]) / 2, (routePts[i - 1][1] + routePts[i][1]) / 2];
+    L.marker(mid, { pane: 'route', interactive: false, keyboard: false, icon: L.divIcon({ className: 'route-arrow', iconSize: [16, 16], iconAnchor: [8, 8],
+      html: `<svg viewBox="0 0 16 16" width="16" height="16" style="transform:rotate(${deg}deg)"><path d="M4 2.5 11 8 4 13.5" fill="none" stroke="#f472b6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>` }) })
+      .addTo(arrowLayer);
   }
 }
 function closeRouteBtn() { return h('button', { type: 'button', class: 'route-close', 'aria-label': 'Hide the route', onclick: hideRoute }, '✕'); }
-function hideRoute() { route = null; if (routeLayer) routeLayer.clearLayers(); routeChip.hidden = true; routeChip.replaceChildren(); }
+function hideRoute() { route = null; routePts = []; if (routeLayer) routeLayer.clearLayers(); if (arrowLayer) arrowLayer.clearLayers(); routeChip.hidden = true; routeChip.replaceChildren(); }
 
 // ---- search: bus stops (by name or code) and places (addresses, buildings, postal codes) together ----
 const mapResults = $('map-results');

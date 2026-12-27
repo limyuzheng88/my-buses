@@ -204,37 +204,47 @@ const onScreen = (b) => b && b.y >= 110 && b.y + Math.min(b.height, 480) <= 700;
   await ctx.close();
 }
 
-// --- 3c. A bus's route: tap its number, and the map shows its stops in order
+// --- 3c. A bus's route: tap its row, and the map shows its stops in order, the way it goes, around where you are looking
 {
   const { ctx, page, errors, sheetTo } = await phone();
   const rt = () => page.evaluate(() => ({ size: document.getElementById('sheet').dataset.size, chip: document.getElementById('route-chip').hidden ? null : document.getElementById('route-chip').innerText.replace(/\s+/g, ' ').trim(),
-    lines: window.__lines.map((l) => l.pts.length), dots: window.__routeDots.length, here: window.__routeDots.filter((d) => d.o.fillColor === '#fbbf24').map((d) => d.ll.join()), fits: window.__fits.length, aboveStops: window.__map.panes && window.__map.panes.route && window.__map.panes.route.style.zIndex }));
+    lines: window.__lines.map((l) => l.pts.length), dots: window.__routeDots.length, here: window.__routeDots.filter((d) => d.o.fillColor === '#fbbf24').map((d) => d.ll.join()), fits: window.__fits.length, centre: window.__map.c, zoom: window.__map.z, lineOpacity: window.__lines.map((l) => l.o.opacity)[0], arrows: window.__arrows.map((a) => /rotate\((-?\d+)deg\)/.exec(a.o.icon.o.html)[1]), aboveStops: window.__map.panes && window.__map.panes.route && window.__map.panes.route.style.zIndex }));
   await sheetTo('half');
-  await page.locator('#stops .svc-no').first().tap(); await page.waitForTimeout(800);
+  await page.locator('#stops .svc .etas').first().tap(); await page.waitForTimeout(800);
   let s = await rt();
-  ok('tapping a bus number closes the panel so the map shows', s.size === 'peek', JSON.stringify(s));
+  ok('tapping anywhere on a bus\'s row closes the panel so the map shows', s.size === 'peek', JSON.stringify(s));
   ok('before LTA\'s routes are downloaded, it says so instead of drawing nothing', /still being downloaded/.test(s.chip || '') && !s.lines.length, JSON.stringify(s));
   { let p; await worker.scheduled({ scheduledTime: Date.now() }, { ...env, VAPID_PUBLIC_KEY: undefined }, { waitUntil: (x) => { p = x; } }); await p; }   // the every-minute job fetches the routes
+  await page.evaluate(() => window.__map.setView([1.2990, 103.8560], 17)); await page.waitForTimeout(500);   // looking somewhere else, at street level
   await sheetTo('half');
-  await page.locator('#stops .svc-no').first().tap(); await page.waitForTimeout(800);
+  await page.locator('#stops .svc').first().tap(); await page.waitForTimeout(800);
   s = await rt();
   ok('the route is drawn: a line through its stops, in order', s.size === 'peek' && s.lines.length === 1 && s.lines[0] === 2 && s.dots === 2, JSON.stringify(s));
   ok('the stop you tapped from stands out on the route', s.here.length === 1 && s.here[0] === '1.29685,103.85254', JSON.stringify(s));
   ok('the chip says which bus and where it is going', /^74 to Bugis Stn ?2 stops ⇄ ✕$/.test(s.chip), JSON.stringify(s));
-  ok('the map zooms to fit the whole route, with the route drawn above the stop dots', s.fits === 1 && Number(s.aboveStops) > 400, JSON.stringify(s));
+  ok('the map keeps your zoom (no zooming out to the whole route) and centres on the stop', s.fits === 0 && s.zoom === 17 && Math.abs(s.centre[0] - 1.29685) < 3e-4 && Math.abs(s.centre[1] - 103.85254) < 1e-6, JSON.stringify(s));
+  ok('the line is see-through and drawn above the stop dots', s.lineOpacity < 0.6 && Number(s.aboveStops) > 400, JSON.stringify(s));
+  ok('an arrow shows which way the bus goes (from Hotel Grand Pacific up and right to Bugis Stn)', s.arrows.length === 1 && Number(s.arrows[0]) < -20 && Number(s.arrows[0]) > -70, JSON.stringify(s));
+  await page.evaluate(() => { window.__map.setView(window.__map.c, 13); window.__map.fire('zoomend'); }); await page.waitForTimeout(200);
+  ok('zoomed out, arrows that would crowd are left out', (await rt()).arrows.length === 0, JSON.stringify(await rt()));
+  await page.evaluate(() => { window.__map.setView(window.__map.c, 17); window.__map.fire('zoomend'); }); await page.waitForTimeout(200);
   await page.locator('.route-flip').tap(); await page.waitForTimeout(800);
   s = await rt();
-  ok('⇄ shows the other direction', /^74 to Hotel Grand Pacific/.test(s.chip) && s.lines.length === 1 && s.dots === 2, JSON.stringify(s));
+  ok('⇄ shows the other direction, arrow turned round', /^74 to Hotel Grand Pacific/.test(s.chip) && s.lines.length === 1 && s.dots === 2 && s.arrows.length === 1 && Number(s.arrows[0]) > 110, JSON.stringify(s));
   ok('the route lets taps through to the stop dots under it', s.dots && (await page.evaluate(() => window.__map.panes.route.style.pointerEvents === 'none' && window.__routeDots.every((d) => d.o.interactive === false))));
   await page.evaluate(() => window.__markers.find((m) => m.ll[0] === 1.29685).fire('click')); await page.waitForTimeout(1000);
   s = await rt();
   ok('tapping a stop on the route shows its bus times, and keeps the route', s.size === 'half' && !!s.chip && s.lines.length === 1 && /Hotel Grand Pacific/.test(await page.locator('#map-pick').innerText()), JSON.stringify(s));
-  await page.locator('#map-pick .svc-no').first().tap(); await page.waitForTimeout(800);
+  await page.locator('#map-pick .svc .etas').first().tap(); await page.waitForTimeout(800);
   s = await rt();
-  ok('bus numbers in a tapped stop\'s times show routes too (bus 9 runs one way only, so no ⇄)', s.size === 'peek' && /^9 to Bugis Stn ?2 stops ✕$/.test(s.chip || ''), JSON.stringify(s));
+  ok('rows in a tapped stop\'s times show routes too (bus 9 runs one way only, so no ⇄)', s.size === 'peek' && /^9 to Bugis Stn ?2 stops ✕$/.test(s.chip || ''), JSON.stringify(s));
   await page.locator('.route-close').tap(); await page.waitForTimeout(300);
   s = await rt();
-  ok('✕ takes the route off the map', s.chip === null && !s.lines.length && !s.dots, JSON.stringify(s));
+  ok('✕ takes the route off the map', s.chip === null && !s.lines.length && !s.dots && !s.arrows.length, JSON.stringify(s));
+  await sheetTo('full'); await page.locator('#stops [aria-label="Choose services to follow"]').first().tap(); await page.waitForTimeout(400);
+  const f = page.locator('#stops .follow').first();
+  if (await f.count()) { await f.tap(); await page.waitForTimeout(400); ok('ticking "follow" while editing does not open a route', (await rt()).chip === null && (await page.locator('#sheet').getAttribute('data-size')) === 'full'); }
+  else ok('editing shows the follow boxes', false, 'no .follow found');
   ok('no script errors (route)', !errors.length, errors.join(' | '));
   await ctx.close();
 }
