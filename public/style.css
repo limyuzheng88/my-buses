@@ -34,8 +34,10 @@ main { margin: 0; }
 
 .svc { display: grid; grid-template-columns: 56px 1fr auto; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
 .svc.off { opacity: .45; }
-.svc-no { font-size: 20px; font-weight: 700; font-family: inherit; color: inherit; background: none; border: 0; border-bottom: 2px dotted var(--line); border-radius: 0; padding: 0 0 1px; justify-self: start; cursor: pointer; }
-.svc-no:active { color: #f472b6; }
+.svc-no { font-size: 20px; font-weight: 700; font-family: inherit; color: inherit; background: none; border: 0; border-bottom: 2px dotted var(--line); border-radius: 0; padding: 0 0 1px; justify-self: start; }
+.svc.tappable { cursor: pointer; border-radius: 8px; -webkit-tap-highlight-color: transparent; transition: background .15s; }
+.svc.tappable:active { background: rgba(244, 114, 182, .12); }
+.svc.tappable:active .svc-no { color: #f472b6; }
 .etas { display: flex; gap: 14px; flex-wrap: wrap; }
 .eta { display: flex; flex-direction: column; align-items: center; min-width: 44px; }
 .eta b { font-size: 20px; font-variant-numeric: tabular-nums; }
@@ -210,3 +212,5 @@ dialog.log::backdrop { background: rgba(2, 6, 23, .7); }
 .route-what b { display: inline-block; background: #f472b6; color: #0f172a; border-radius: 6px; padding: 1px 7px; margin-right: 2px; }
 .route-what small { color: var(--muted); margin-left: 6px; }
 .route-chip button { flex: none; width: 36px; height: 36px; border-radius: 9px; border: 1px solid var(--line); background: var(--card); color: var(--text); font-size: 16px; cursor: pointer; }
+.route-arrow { background: none; border: 0; opacity: .85; }
+.route-arrow svg { display: block; }
